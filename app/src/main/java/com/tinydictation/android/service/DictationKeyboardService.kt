@@ -453,8 +453,8 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
 
     private fun initializeTranscriptionManager() {
         val prefs = PreferenceManager(this)
-        val apiKey = prefs.getApiKey()
-        if (apiKey.isNullOrBlank()) {
+        val apiKey = prefs.getApiKey().orEmpty()
+        if (apiKey.isBlank() && !prefs.hasCohereApiKey()) {
             Log.w(TAG, "No API key configured, TranscriptionManager not initialized")
             DebugLog.w("DictationKeyboardService: No API key, skipping TranscriptionManager init")
             return

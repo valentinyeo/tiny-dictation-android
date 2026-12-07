@@ -14,6 +14,7 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
     private lateinit var preferenceManager: PreferenceManager
 
     private lateinit var deepgramApiKeyInput: TextInputEditText
+    private lateinit var cohereApiKeyInput: TextInputEditText
     private lateinit var anthropicApiKeyInput: TextInputEditText
     private lateinit var saveButton: MaterialButton
 
@@ -33,12 +34,14 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
 
     private fun initViews() {
         deepgramApiKeyInput = findViewById(R.id.etDeepgramApiKey)
+        cohereApiKeyInput = findViewById(R.id.etCohereApiKey)
         anthropicApiKeyInput = findViewById(R.id.etAnthropicApiKey)
         saveButton = findViewById(R.id.btnSave)
     }
 
     private fun loadSettings() {
         preferenceManager.getApiKey()?.let { deepgramApiKeyInput.setText(it) }
+        preferenceManager.getCohereApiKey()?.let { cohereApiKeyInput.setText(it) }
         preferenceManager.getAnthropicApiKey()?.let { anthropicApiKeyInput.setText(it) }
     }
 
@@ -50,10 +53,14 @@ class ApiKeysSettingsActivity : AppCompatActivity() {
 
     private fun saveSettings() {
         val deepgramApiKey = deepgramApiKeyInput.text?.toString()?.trim()
+        val cohereApiKey = cohereApiKeyInput.text?.toString()?.trim()
         val anthropicApiKey = anthropicApiKeyInput.text?.toString()?.trim()
 
         if (!deepgramApiKey.isNullOrEmpty()) {
             preferenceManager.setApiKey(deepgramApiKey)
+        }
+        if (!cohereApiKey.isNullOrEmpty()) {
+            preferenceManager.setCohereApiKey(cohereApiKey)
         }
         if (!anthropicApiKey.isNullOrEmpty()) {
             preferenceManager.setAnthropicApiKey(anthropicApiKey)
