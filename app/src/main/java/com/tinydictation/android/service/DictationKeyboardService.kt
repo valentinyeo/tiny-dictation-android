@@ -48,9 +48,13 @@ import com.tinydictation.android.util.DebugLog
 import com.tinydictation.android.util.PreferenceManager
 import com.tinydictation.android.ai.NextWordPredictor
 import com.tinydictation.android.ai.TextImprover
+import com.tinydictation.core.PanelTab
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.OnClipboardHistoryChangedListener {
@@ -59,6 +63,7 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
         private const val TAG = "TinyDictation"
         private const val LONG_PRESS_THRESHOLD = 500L
         private const val DOUBLE_TAP_TIMEOUT = 300L
+        private const val MAX_EDITOR_READ_CHARS = 100_000
 
         private const val COLOR_MIC_STREAMING = "#ED2939"
         private const val COLOR_MIC_BUFFERING = "#FF8C00"
@@ -212,6 +217,11 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
     private var activeNextWordJob: Job? = null
     private var isNextWordPredictionActive = false
 
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var autoFixJob: Job? = null
+    private var improveJob: Job? = null
+    private var pendingBackspaceSelections = 0
+
     private var aiCompletionJob: Job? = null
     private val aiCompletionHandler = Handler(Looper.getMainLooper())
     private var aiCompletionWord: String? = null
@@ -321,6 +331,8 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
         }
     }
     private val dictationStartHandler = Handler(Looper.getMainLooper())
+    private val languageSwitchHandler = Handler(Looper.getMainLooper())
+    private var languageSwitchRunnable: Runnable? = null
 
     private val pasteTextReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -617,7 +629,19 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
         isScreenAwake = false
 
         instance = null
+        serviceScope.cancel()
+        autoFixJob = null
+        improveJob = null
+        activeNextWordJob = null
+        aiCompletionJob = null
         doubleTapHandler?.removeCallbacksAndMessages(null)
+        pttStreamingHandler?.removeCallbacksAndMessages(null)
+        dictationStartHandler.removeCallbacksAndMessages(null)
+        languageSwitchHandler.removeCallbacksAndMessages(null)
+        languageSwitchRunnable = null
+        autoFixHandler.removeCallbacksAndMessages(null)
+        aiCompletionHandler.removeCallbacksAndMessages(null)
+        spaceTrackpadHandler.removeCallbacksAndMessages(null)
         isBackspaceHeld = false
         backspaceHandler.removeCallbacksAndMessages(null)
         isCursorKeyHeld = false
@@ -1024,7 +1048,7 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
                 if (!isKeyboardPanelVisible) {
                     toggleKeyboardPanel()
                 }
-                switchToTab(4)
+                switchToTab(PanelTab.HISTORY.index)
             }
             historyBtn.setOnLongClickListener {
                 openSettings()
@@ -1420,7 +1444,8 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
             isStandby = false
             updateMicButton()
 
-            Handler(Looper.getMainLooper()).postDelayed({
+            languageSwitchRunnable?.let { languageSwitchHandler.removeCallbacks(it) }
+            val restartRunnable = Runnable {
                 if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                     try {
                         transcriptionManager?.startListening()
@@ -1435,7 +1460,9 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
                         DebugLog.e("DictationKeyboardService: Restart failed - ${e.message}")
                     }
                 }
-            }, 150)
+            }
+            languageSwitchRunnable = restartRunnable
+            languageSwitchHandler.postDelayed(restartRunnable, 150)
         } else {
             transcriptionManager?.setLanguage(newLang)
         }
@@ -1667,13 +1694,13 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
 
         val prefs = PreferenceManager(this)
 
-        tabABC?.setOnClickListener { switchToTab(0) }
-        tabNumpad?.setOnClickListener { switchToTab(1) }
-        tabClaude?.setOnClickListener { switchToTab(2) }
-        tabShell?.setOnClickListener { switchToTab(3) }
-        tabSnippets?.setOnClickListener { switchToTab(4) }
-        tabClipboard?.setOnClickListener { switchToTab(5) }
-        tabHistory?.setOnClickListener { switchToTab(6) }
+        tabABC?.setOnClickListener { switchToTab(PanelTab.ABC.index) }
+        tabNumpad?.setOnClickListener { switchToTab(PanelTab.NUMPAD.index) }
+        tabClaude?.setOnClickListener { switchToTab(PanelTab.AGENT.index) }
+        tabShell?.setOnClickListener { switchToTab(PanelTab.SHELL.index) }
+        tabSnippets?.setOnClickListener { switchToTab(PanelTab.SNIPPETS.index) }
+        tabClipboard?.setOnClickListener { switchToTab(PanelTab.CLIPBOARD.index) }
+        tabHistory?.setOnClickListener { switchToTab(PanelTab.HISTORY.index) }
 
         tabClaude?.visibility = if (prefs.getPanelClaudeEnabled()) View.VISIBLE else View.GONE
         tabShell?.visibility = if (prefs.getPanelShellEnabled()) View.VISIBLE else View.GONE
@@ -1686,15 +1713,14 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
         var overlayDownX = 0f
         var overlaySwipeHandled = false
         swipeOverlay?.setOnTouchListener { _, event ->
-            val targetPanel = when (currentKeyboardTab) {
-                0 -> qwertyPanel
-                1 -> cursorNumpadPanel
-                2 -> claudePanel
-                3 -> shellPanel
-                4 -> snippetsPanel
-                5 -> clipboardPanel
-                6 -> historyTabPanel
-                else -> null
+            val targetPanel = when (PanelTab.fromIndex(currentKeyboardTab)) {
+                PanelTab.ABC -> qwertyPanel
+                PanelTab.NUMPAD -> cursorNumpadPanel
+                PanelTab.AGENT -> claudePanel
+                PanelTab.SHELL -> shellPanel
+                PanelTab.SNIPPETS -> snippetsPanel
+                PanelTab.CLIPBOARD -> clipboardPanel
+                PanelTab.HISTORY -> historyTabPanel
             }
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -1765,15 +1791,16 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
         if (tab == currentKeyboardTab) return
         currentKeyboardTab = tab
 
-        when (tab) {
-            2 -> inflateClaudePanelIfNeeded()
-            3 -> inflateShellPanelIfNeeded()
-            4 -> inflateSnippetsPanelIfNeeded()
-            5 -> {
+        when (PanelTab.fromIndex(tab)) {
+            PanelTab.AGENT -> inflateClaudePanelIfNeeded()
+            PanelTab.SHELL -> inflateShellPanelIfNeeded()
+            PanelTab.SNIPPETS -> inflateSnippetsPanelIfNeeded()
+            PanelTab.CLIPBOARD -> {
                 inflateClipboardPanelIfNeeded()
                 refreshClipboardPanel()
             }
-            6 -> inflateHistoryTabPanelIfNeeded()
+            PanelTab.HISTORY -> inflateHistoryTabPanelIfNeeded()
+            PanelTab.ABC, PanelTab.NUMPAD -> Unit
         }
 
         updateKeyboardTabContent()
@@ -1868,14 +1895,14 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
         clipboardPanel?.visibility = View.GONE
         historyTabPanel?.visibility = View.GONE
 
-        when (currentKeyboardTab) {
-            0 -> qwertyPanel?.visibility = View.VISIBLE
-            1 -> cursorNumpadPanel?.visibility = View.VISIBLE
-            2 -> claudePanel?.visibility = View.VISIBLE
-            3 -> shellPanel?.visibility = View.VISIBLE
-            4 -> snippetsPanel?.visibility = View.VISIBLE
-            5 -> clipboardPanel?.visibility = View.VISIBLE
-            6 -> historyTabPanel?.visibility = View.VISIBLE
+        when (PanelTab.fromIndex(currentKeyboardTab)) {
+            PanelTab.ABC -> qwertyPanel?.visibility = View.VISIBLE
+            PanelTab.NUMPAD -> cursorNumpadPanel?.visibility = View.VISIBLE
+            PanelTab.AGENT -> claudePanel?.visibility = View.VISIBLE
+            PanelTab.SHELL -> shellPanel?.visibility = View.VISIBLE
+            PanelTab.SNIPPETS -> snippetsPanel?.visibility = View.VISIBLE
+            PanelTab.CLIPBOARD -> clipboardPanel?.visibility = View.VISIBLE
+            PanelTab.HISTORY -> historyTabPanel?.visibility = View.VISIBLE
         }
 
         updateTabIndicator()
@@ -1886,9 +1913,18 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
         val activeColor = androidx.core.content.ContextCompat.getColor(this, R.color.tab_active)
         val inactiveColor = androidx.core.content.ContextCompat.getColor(this, R.color.tab_inactive)
 
-        val tabs = listOf(tabABC, tabNumpad, tabClaude, tabShell, tabSnippets, tabClipboard, tabHistory)
-        tabs.forEachIndexed { index, tab ->
-            tab?.setTextColor(if (index == currentKeyboardTab) activeColor else inactiveColor)
+        val tabViews = mapOf(
+            PanelTab.ABC to tabABC,
+            PanelTab.NUMPAD to tabNumpad,
+            PanelTab.AGENT to tabClaude,
+            PanelTab.SHELL to tabShell,
+            PanelTab.SNIPPETS to tabSnippets,
+            PanelTab.CLIPBOARD to tabClipboard,
+            PanelTab.HISTORY to tabHistory
+        )
+        val activeTab = PanelTab.fromIndex(currentKeyboardTab)
+        for ((tab, view) in tabViews) {
+            view?.setTextColor(if (tab == activeTab) activeColor else inactiveColor)
         }
     }
 
@@ -3591,6 +3627,7 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
         }
 
         autocorrectManager?.onBackspace()
+        pendingBackspaceSelections++
         sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
         trackBackspace(1)
     }
@@ -3633,7 +3670,8 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
 
         showAutoFixProgress()
 
-        CoroutineScope(Dispatchers.Main).launch {
+        autoFixJob?.cancel()
+        autoFixJob = serviceScope.launch {
             try {
                 if (!allowsCloudText()) {
                     clearAutoFixState()
@@ -3686,6 +3724,9 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
                     clearAutoFixState()
                     DebugLog.d("DictationKeyboardService: Auto-fix: no changes needed")
                 }
+            } catch (e: CancellationException) {
+                clearAutoFixState()
+                throw e
             } catch (e: Exception) {
                 DebugLog.e("DictationKeyboardService: Auto-fix failed:", "${e.message}")
                 clearAutoFixState()
@@ -3800,7 +3841,7 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
 
         DebugLog.d("NextWordPredictor: Requesting prediction for:", "\"${contextText.takeLast(30)}\"")
 
-        activeNextWordJob = CoroutineScope(Dispatchers.Main).launch {
+        activeNextWordJob = serviceScope.launch {
             if (!allowsCloudText()) return@launch
             val predictions = nextWordPredictor?.predict(contextText) ?: emptyList()
             if (!allowsCloudText()) return@launch
@@ -3871,7 +3912,7 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
             val contextText = readEditorText { ic.getTextBeforeCursor(100, 0)?.toString() } ?: return@postDelayed
 
             aiCompletionJob?.cancel()
-            aiCompletionJob = CoroutineScope(Dispatchers.Main).launch {
+            aiCompletionJob = serviceScope.launch {
                 if (!allowsCloudText()) return@launch
                 val completed = nextWordPredictor?.completeWord(contextText, currentWord)
                 if (!allowsCloudText()) return@launch
@@ -3910,11 +3951,15 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
             return
         }
 
+        val capturedIc = ic
+        val capturedPackage = currentInputEditorInfo?.packageName
+        val capturedFieldId = currentInputEditorInfo?.fieldId
+
         val before = readEditorText {
-            ic.getTextBeforeCursor(Int.MAX_VALUE, 0)?.toString() ?: ""
+            ic.getTextBeforeCursor(MAX_EDITOR_READ_CHARS, 0)?.toString() ?: ""
         } ?: return
         val after = readEditorText {
-            ic.getTextAfterCursor(Int.MAX_VALUE, 0)?.toString() ?: ""
+            ic.getTextAfterCursor(MAX_EDITOR_READ_CHARS, 0)?.toString() ?: ""
         } ?: return
         var fullText = "$before$after"
         var useBuffer = false
@@ -3945,11 +3990,22 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
         }
         Toast.makeText(this, "Improving text...", Toast.LENGTH_SHORT).show()
 
-        CoroutineScope(Dispatchers.Main).launch {
+        improveJob?.cancel()
+        improveJob = serviceScope.launch {
             try {
                 if (!allowsCloudText()) return@launch
                 val result = textImprover?.improve(textToImprove)
                 if (!allowsCloudText()) return@launch
+
+                val liveIc = currentInputConnection
+                val liveEditor = currentInputEditorInfo
+                val editorChanged = liveIc !== capturedIc ||
+                    liveEditor?.packageName != capturedPackage ||
+                    liveEditor?.fieldId != capturedFieldId
+                if (editorChanged) {
+                    DebugLog.w("DictationKeyboardService: Editor changed during improve, aborting write")
+                    return@launch
+                }
 
                 if (result?.isSuccess == true) {
                     val improvedText = result.getOrNull() ?: textToImprove
@@ -3961,19 +4017,19 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
                             sendDownUpKeyEvents(android.view.KeyEvent.KEYCODE_DEL)
                         }
 
-                        ic.commitText(improvedText, 1)
+                        capturedIc.commitText(improvedText, 1)
 
                         internalTextBuffer.clear()
                         internalTextBuffer.append(improvedText)
                     } else {
-                        ic.beginBatchEdit()
+                        capturedIc.beginBatchEdit()
                         try {
                             val totalLength = before.length + after.length
-                            ic.setSelection(0, totalLength)
+                            capturedIc.setSelection(0, totalLength)
 
-                            ic.commitText(improvedText, 1)
+                            capturedIc.commitText(improvedText, 1)
                         } finally {
-                            ic.endBatchEdit()
+                            capturedIc.endBatchEdit()
                         }
                     }
 
@@ -3994,6 +4050,8 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
                     DebugLog.e("DictationKeyboardService: Text improvement failed -", error)
                     Toast.makeText(this@DictationKeyboardService, "Failed: $error", Toast.LENGTH_LONG).show()
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 DebugLog.e("DictationKeyboardService: Text improvement exception -", "${e.message}")
                 Toast.makeText(this@DictationKeyboardService, "Error: ${e.message}", Toast.LENGTH_LONG).show()
@@ -4093,6 +4151,7 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
             DebugLog.d("DictationKeyboardService: URL field detection: $isUrlField (variation=$variation)")
         }
 
+        pendingBackspaceSelections = 0
         autocorrectManager?.onWordBoundary()
 
         if (!restarting) {
@@ -4159,9 +4218,12 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        pendingBackspaceSelections = 0
         if (!restarting || !allowsCloudText()) {
             cancelNextWordPrediction()
             cancelAiCompletion()
+            autoFixJob?.cancel()
+            autoFixJob = null
             autocorrectManager?.onWordBoundary()
             autocorrectManager?.clearUndoState()
             clearAutoFixState()
@@ -4176,6 +4238,16 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
         candidatesStart: Int, candidatesEnd: Int
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+
+        val isExpectedBackspace = pendingBackspaceSelections > 0 &&
+            oldSelStart == oldSelEnd &&
+            newSelStart == newSelEnd &&
+            oldSelStart - newSelStart == 1
+        if (isExpectedBackspace) {
+            pendingBackspaceSelections--
+            return
+        }
+        pendingBackspaceSelections = 0
 
         val expectedDelta = 1
         if (Math.abs(newSelStart - oldSelStart) > expectedDelta + 1) {
@@ -4192,6 +4264,11 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
         super.onFinishInputView(finishingInput)
         cancelNextWordPrediction()
         cancelAiCompletion()
+        autoFixJob?.cancel()
+        autoFixJob = null
+        clearAutoFixState()
+        improveJob?.cancel()
+        improveJob = null
         Log.d(TAG, "DictationKeyboardService onFinishInputView")
         DebugLog.d("DictationKeyboardService: Finished input view")
 
@@ -4204,6 +4281,8 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
             isMuteLocked = false
         }
         dictationStartHandler.removeCallbacksAndMessages(null)
+        languageSwitchHandler.removeCallbacksAndMessages(null)
+        languageSwitchRunnable = null
         doubleTapHandler?.removeCallbacksAndMessages(null)
         pttStreamingRunnable?.let { pttStreamingHandler?.removeCallbacks(it) }
         if (isPttRecording) {

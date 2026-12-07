@@ -13,6 +13,7 @@ import android.os.Build
 import android.util.Log
 import androidx.annotation.RequiresPermission
 import com.tinydictation.android.util.DebugLog
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,8 +38,11 @@ class AudioRecorder {
         const val BYTES_PER_CHUNK = SAMPLES_PER_CHUNK * 2
     }
 
+    private val recordLock = Any()
+    private val readingRecords = mutableSetOf<AudioRecord>()
     private var audioRecord: AudioRecord? = null
     private var recordingJob: Job? = null
+    @Volatile
     private var isRecording = false
     private var chunksDelivered = 0
 
@@ -188,6 +192,7 @@ class AudioRecorder {
         scope: CoroutineScope,
         context: Context,
         useHeadphoneMic: Boolean = false,
+        onError: ((String) -> Unit)? = null,
         onAudioChunk: (ShortArray) -> Unit
     ) {
         if (isRecording) {
@@ -206,7 +211,14 @@ class AudioRecorder {
         isRecording = true
         chunksDelivered = 0
 
-        recordingJob = scope.launch {
+        val exceptionHandler = CoroutineExceptionHandler { _, throwable ->
+            Log.e(TAG, "AudioRecorder uncaught error", throwable)
+            DebugLog.e("AudioRecorder: Recording error - ${throwable.message}")
+            stopRecording()
+            onError?.invoke(throwable.message ?: "Audio recording failed")
+        }
+
+        recordingJob = scope.launch(exceptionHandler) {
             if (needsBluetoothSco) {
                 val scoStarted = startBluetoothSco(context)
                 if (!scoStarted) {
@@ -215,14 +227,19 @@ class AudioRecorder {
                 }
             }
 
+            if (!isActive || !isRecording) {
+                stopBluetoothSco()
+                return@launch
+            }
+
             val audioSource = if (useHeadphoneMic && headsetMic != null) {
                 MediaRecorder.AudioSource.DEFAULT
             } else {
                 MediaRecorder.AudioSource.VOICE_RECOGNITION
             }
 
-            try {
-                audioRecord = AudioRecord(
+            val activeRecord: AudioRecord = try {
+                AudioRecord(
                     audioSource,
                     SAMPLE_RATE,
                     CHANNEL_CONFIG,
@@ -272,22 +289,31 @@ class AudioRecorder {
                 throw IllegalStateException("Failed to initialize audio recording: ${e.message}", e)
             }
 
-            withContext(Dispatchers.IO) {
-                try {
-                    val record = audioRecord
-                    if (record == null) {
-                        Log.e(TAG, "AudioRecord is null, cannot start recording")
-                        return@withContext
-                    }
+            val registered = synchronized(recordLock) {
+                if (!isRecording) {
+                    releaseAudioEffects()
+                    activeRecord.release()
+                    stopBluetoothSco()
+                    false
+                } else {
+                    audioRecord = activeRecord
+                    readingRecords.add(activeRecord)
+                    true
+                }
+            }
+            if (!registered) return@launch
 
-                    record.startRecording()
-                    Log.i(TAG, "AudioRecord started successfully - recording state: ${record.recordingState}")
+            withContext(Dispatchers.IO) {
+                var readFailure: String? = null
+                try {
+                    activeRecord.startRecording()
+                    Log.i(TAG, "AudioRecord started successfully - recording state: ${activeRecord.recordingState}")
                     DebugLog.i("AudioRecorder: Recording started successfully")
 
                     val buffer = ShortArray(SAMPLES_PER_CHUNK)
 
                     while (isActive && isRecording) {
-                        val readResult = record.read(
+                        val readResult = activeRecord.read(
                             buffer,
                             0,
                             SAMPLES_PER_CHUNK
@@ -296,14 +322,17 @@ class AudioRecorder {
                         when {
                             readResult == AudioRecord.ERROR_INVALID_OPERATION -> {
                                 Log.e(TAG, "AudioRecord read error: INVALID_OPERATION")
+                                readFailure = "Audio recording interrupted"
                                 break
                             }
                             readResult == AudioRecord.ERROR_BAD_VALUE -> {
                                 Log.e(TAG, "AudioRecord read error: BAD_VALUE")
+                                readFailure = "Invalid audio buffer read"
                                 break
                             }
                             readResult == AudioRecord.ERROR_DEAD_OBJECT -> {
                                 Log.e(TAG, "AudioRecord read error: DEAD_OBJECT")
+                                readFailure = "Microphone disconnected"
                                 break
                             }
                             readResult > 0 -> {
@@ -331,41 +360,76 @@ class AudioRecorder {
                     Log.i(TAG, "Audio recording loop ended - delivered $chunksDelivered total chunks")
                 } catch (e: IllegalStateException) {
                     Log.e(TAG, "AudioRecord illegal state during recording", e)
+                    if (isRecording) readFailure = e.message ?: "Audio recording failed"
                 } catch (e: Exception) {
                     Log.e(TAG, "Unexpected error during audio recording", e)
+                    if (isRecording) readFailure = e.message ?: "Audio recording failed"
+                } finally {
+                    synchronized(recordLock) {
+                        readingRecords.remove(activeRecord)
+                        stopRecordSafely(activeRecord)
+                        if (audioRecord === activeRecord) {
+                            releaseAudioEffects()
+                            audioRecord = null
+                            isRecording = false
+                            stopBluetoothSco()
+                        }
+                        try {
+                            activeRecord.release()
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Error releasing AudioRecord", e)
+                        }
+                    }
+                    if (readFailure != null) {
+                        onError?.invoke(readFailure)
+                    }
                 }
             }
         }
     }
 
-    fun stopRecording() {
-        if (!isRecording) {
-            Log.d(TAG, "AudioRecorder not recording, ignoring stop request")
-            return
-        }
-
-        Log.i(TAG, "Stopping audio recording")
-        isRecording = false
-
-        recordingJob?.cancel()
-        recordingJob = null
-
-        releaseAudioEffects()
-
-        audioRecord?.let { record ->
-            try {
-                if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                    record.stop()
-                    Log.i(TAG, "AudioRecord stopped successfully")
-                }
-            } catch (e: IllegalStateException) {
-                Log.e(TAG, "Error stopping AudioRecord", e)
+    private fun stopRecordSafely(record: AudioRecord) {
+        try {
+            if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                record.stop()
+                Log.i(TAG, "AudioRecord stopped successfully")
             }
-            record.release()
+        } catch (e: IllegalStateException) {
+            Log.e(TAG, "Error stopping AudioRecord", e)
         }
-        audioRecord = null
+    }
 
-        stopBluetoothSco()
+    fun stopRecording() {
+        synchronized(recordLock) {
+            if (!isRecording && audioRecord == null && recordingJob == null) {
+                Log.d(TAG, "AudioRecorder not recording, ignoring stop request")
+                return
+            }
+
+            Log.i(TAG, "Stopping audio recording")
+            isRecording = false
+
+            recordingJob?.cancel()
+            recordingJob = null
+
+            val current = audioRecord
+            if (current != null) {
+                stopRecordSafely(current)
+                if (current !in readingRecords) {
+                    releaseAudioEffects()
+                    try {
+                        current.release()
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Error releasing AudioRecord", e)
+                    }
+                    audioRecord = null
+                    stopBluetoothSco()
+                }
+            } else {
+                releaseAudioEffects()
+                stopBluetoothSco()
+            }
+        }
     }
 
     fun isRecording(): Boolean = isRecording

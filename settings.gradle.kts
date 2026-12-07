@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "TinyDictation"
-include(":app")
+include(":core", ":app")

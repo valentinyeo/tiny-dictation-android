@@ -36,6 +36,7 @@ class TranscriptionManager(
 
     companion object {
         private const val TAG = "TinyDictation"
+        private const val FINALIZING_WINDOW_MS = 2_000L
     }
 
     enum class TranscriptionState {
@@ -65,6 +66,11 @@ class TranscriptionManager(
     private val AUDIO_BUFFER_MAX_CHUNKS = 25
     private val streamGate = StreamGate()
     private var directStreamingStartedAt: Long? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var finalizingUntilMs: Long = 0L
+    @Volatile
+    private var discardPendingFinal: Boolean = false
 
     init {
         currentLanguage = preferenceManager?.getLanguage() ?: "en"
@@ -89,9 +95,31 @@ class TranscriptionManager(
         }
     }
 
+    private fun ensureSilenceTimeoutRunning() {
+        if (silenceTimeoutJob?.isActive != true) {
+            resetSilenceTimeout()
+        }
+    }
+
     private fun cancelSilenceTimeout() {
         silenceTimeoutJob?.cancel()
         silenceTimeoutJob = null
+    }
+
+    @Synchronized
+    private fun failStart(message: String) {
+        isListening = false
+        isEngineConnected = false
+        directStreamingStartedAt = null
+        cancelSilenceTimeout()
+        streamGate.stop()
+        audioRecorder.stopRecording()
+        synchronized(audioBuffer) { audioBuffer.clear() }
+        audioFocusManager?.abandonAudioFocus()
+        scope?.cancel()
+        scope = null
+        updateState(TranscriptionState.ERROR)
+        onError?.invoke(message)
     }
 
     @RequiresPermission(Manifest.permission.RECORD_AUDIO)
@@ -101,17 +129,21 @@ class TranscriptionManager(
             return
         }
 
-        if (context != null) {
-            if (ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                Log.e(TAG, "RECORD_AUDIO permission not granted")
-                updateState(TranscriptionState.ERROR)
-                onError?.invoke("Microphone permission not granted")
-                return
-            }
+        val ctx = context
+        if (ctx == null) {
+            failStart("Missing application context")
+            return
+        }
+
+        if (ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.e(TAG, "RECORD_AUDIO permission not granted")
+            updateState(TranscriptionState.ERROR)
+            onError?.invoke("Microphone permission not granted")
+            return
         }
 
         currentLanguage = preferenceManager?.getLanguage() ?: "en"
@@ -120,6 +152,8 @@ class TranscriptionManager(
         DebugLog.i("TranscriptionManager: Starting in STANDBY mode (language: $currentLanguage)")
         isListening = true
         isEngineConnected = false
+        discardPendingFinal = false
+        finalizingUntilMs = 0L
         audioChunkCount = 0
         streamGate.start()
         directStreamingStartedAt = null
@@ -143,8 +177,7 @@ class TranscriptionManager(
         val currentScope = scope
         if (currentScope == null) {
             Log.e(TAG, "Failed to create coroutine scope")
-            updateState(TranscriptionState.ERROR)
-            onError?.invoke("Failed to initialize transcription manager")
+            failStart("Failed to initialize transcription manager")
             return
         }
 
@@ -152,8 +185,7 @@ class TranscriptionManager(
             val engine = selectEngine()
             if (engine == null) {
                 currentScope.launch(Dispatchers.Main) {
-                    updateState(TranscriptionState.ERROR)
-                    onError?.invoke("No transcription engine available")
+                    failStart("No transcription engine available")
                 }
                 return@launch
             }
@@ -162,31 +194,39 @@ class TranscriptionManager(
             Log.i(TAG, "Selected engine: ${engine.displayName} (will connect when speech detected)")
             DebugLog.i("TranscriptionManager: Using ${engine.displayName} (standby)")
 
-            val initResult = engine.initialize(context!!, currentLanguage)
+            val initResult = engine.initialize(ctx, currentLanguage)
             if (initResult.isFailure) {
                 currentScope.launch(Dispatchers.Main) {
-                    updateState(TranscriptionState.ERROR)
-                    onError?.invoke("Failed to initialize engine: ${initResult.exceptionOrNull()?.message}")
+                    failStart("Failed to initialize engine: ${initResult.exceptionOrNull()?.message}")
                 }
                 return@launch
             }
 
             currentScope.launch(Dispatchers.Main) {
+                if (!isListening) return@launch
                 updateState(TranscriptionState.STANDBY)
-            }
-
-            currentScope.launch(Dispatchers.Main) {
+                resetSilenceTimeout()
                 try {
                     val useHeadphoneMic = preferenceManager?.getUseHeadphoneMic() ?: false
-                    audioRecorder.startRecording(currentScope, context!!, useHeadphoneMic) { samples ->
+                    audioRecorder.startRecording(
+                        scope = currentScope,
+                        context = ctx,
+                        useHeadphoneMic = useHeadphoneMic,
+                        onError = { errorMsg ->
+                            mainHandler.post {
+                                if (isListening) {
+                                    failStart(errorMsg)
+                                }
+                            }
+                        }
+                    ) { samples ->
                         processAudioChunk(samples)
                     }
                     DebugLog.i("TranscriptionManager: Audio recording started in STANDBY mode")
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to start audio recording", e)
                     DebugLog.e("TranscriptionManager: Failed to start recording - ${e.message}")
-                    updateState(TranscriptionState.ERROR)
-                    onError?.invoke("Failed to start audio recording: ${e.message}")
+                    failStart("Failed to start audio recording: ${e.message}")
                 }
             }
         }
@@ -201,6 +241,7 @@ class TranscriptionManager(
 
         Log.i(TAG, "TranscriptionManager stopping listening")
         DebugLog.i("TranscriptionManager: Stopping listening")
+        val wasConnected = isEngineConnected
         isListening = false
 
         cancelSilenceTimeout()
@@ -208,6 +249,10 @@ class TranscriptionManager(
         streamGate.stop()
         isEngineConnected = false
         directStreamingStartedAt = null
+        if (wasConnected) {
+            discardPendingFinal = false
+            finalizingUntilMs = SystemClock.elapsedRealtime() + FINALIZING_WINDOW_MS
+        }
         audioRecorder.stopRecording()
         currentEngine?.endSession()
 
@@ -234,7 +279,10 @@ class TranscriptionManager(
         }
 
         when (streamGate.process(rms, SystemClock.elapsedRealtime())) {
-            StreamGate.Action.OPEN -> connectAndStartStreaming()
+            StreamGate.Action.OPEN -> {
+                connectAndStartStreaming()
+                resetSilenceTimeout()
+            }
             StreamGate.Action.SEND -> {
                 if (streamGate.resumeChunks > 0) {
                     synchronized(audioBuffer) {
@@ -245,12 +293,14 @@ class TranscriptionManager(
                 } else {
                     currentEngine?.processAudio(samples)
                 }
+                if (streamGate.isSpeech) {
+                    resetSilenceTimeout()
+                }
             }
             StreamGate.Action.KEEPALIVE -> currentEngine?.sendKeepAlive()
             StreamGate.Action.CLOSE -> disconnectAndStandby()
             StreamGate.Action.NONE -> Unit
         }
-        if (isEngineConnected) resetSilenceTimeout()
 
         if (audioChunkCount % 100 == 0) {
             val state = if (isEngineConnected) "STREAMING" else "STANDBY"
@@ -299,6 +349,7 @@ class TranscriptionManager(
                         }
 
                         updateState(TranscriptionState.STANDBY)
+                        ensureSilenceTimeoutRunning()
                         DebugLog.i("TranscriptionManager: Returned to STANDBY after error (will auto-reconnect)")
 
                         onError?.invoke(error.message)
@@ -318,10 +369,10 @@ class TranscriptionManager(
 
     private fun disconnectAndStandby() {
         isEngineConnected = false
-        cancelSilenceTimeout()
 
         currentEngine?.endSession()
         updateState(TranscriptionState.STANDBY)
+        ensureSilenceTimeoutRunning()
 
         DebugLog.i("TranscriptionManager: Returned to STANDBY mode")
     }
@@ -334,17 +385,21 @@ class TranscriptionManager(
             return
         }
 
-        if (context != null) {
-            if (ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.RECORD_AUDIO
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                Log.e(TAG, "RECORD_AUDIO permission not granted")
-                updateState(TranscriptionState.ERROR)
-                onError?.invoke("Microphone permission not granted")
-                return
-            }
+        val ctx = context
+        if (ctx == null) {
+            failStart("Missing application context")
+            return
+        }
+
+        if (ContextCompat.checkSelfPermission(
+                ctx,
+                Manifest.permission.RECORD_AUDIO
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            Log.e(TAG, "RECORD_AUDIO permission not granted")
+            updateState(TranscriptionState.ERROR)
+            onError?.invoke("Microphone permission not granted")
+            return
         }
 
         currentLanguage = preferenceManager?.getLanguage() ?: "en"
@@ -353,6 +408,8 @@ class TranscriptionManager(
         DebugLog.i("TranscriptionManager: Starting PTT buffering")
         isListening = true
         isEngineConnected = false
+        discardPendingFinal = false
+        finalizingUntilMs = 0L
         streamGate.stop()
         directStreamingStartedAt = null
         audioChunkCount = 0
@@ -365,8 +422,7 @@ class TranscriptionManager(
         scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
 
         val currentScope = scope ?: run {
-            updateState(TranscriptionState.ERROR)
-            onError?.invoke("Failed to initialize transcription manager")
+            failStart("Failed to initialize transcription manager")
             return
         }
 
@@ -374,8 +430,7 @@ class TranscriptionManager(
             val engine = selectEngine()
             if (engine == null) {
                 currentScope.launch(Dispatchers.Main) {
-                    updateState(TranscriptionState.ERROR)
-                    onError?.invoke("No transcription engine available")
+                    failStart("No transcription engine available")
                 }
                 return@launch
             }
@@ -383,30 +438,37 @@ class TranscriptionManager(
             currentEngine = engine
             Log.i(TAG, "PTT: Pre-selected engine: ${engine.displayName}")
 
-            val initResult = engine.initialize(context!!, currentLanguage)
+            val initResult = engine.initialize(ctx, currentLanguage)
             if (initResult.isFailure) {
                 currentScope.launch(Dispatchers.Main) {
-                    updateState(TranscriptionState.ERROR)
-                    onError?.invoke("Failed to initialize engine: ${initResult.exceptionOrNull()?.message}")
+                    failStart("Failed to initialize engine: ${initResult.exceptionOrNull()?.message}")
                 }
                 return@launch
             }
 
             currentScope.launch(Dispatchers.Main) {
+                if (!isListening) return@launch
                 updateState(TranscriptionState.STANDBY)
-            }
-
-            currentScope.launch(Dispatchers.Main) {
                 try {
                     val useHeadphoneMic = preferenceManager?.getUseHeadphoneMic() ?: false
-                    audioRecorder.startRecording(currentScope, context!!, useHeadphoneMic) { samples ->
+                    audioRecorder.startRecording(
+                        scope = currentScope,
+                        context = ctx,
+                        useHeadphoneMic = useHeadphoneMic,
+                        onError = { errorMsg ->
+                            mainHandler.post {
+                                if (isListening) {
+                                    failStart(errorMsg)
+                                }
+                            }
+                        }
+                    ) { samples ->
                         processAudioChunkPTT(samples)
                     }
                     DebugLog.i("TranscriptionManager: PTT audio recording started (buffering)")
                 } catch (e: Exception) {
                     Log.e(TAG, "PTT: Failed to start audio recording", e)
-                    updateState(TranscriptionState.ERROR)
-                    onError?.invoke("Failed to start audio recording: ${e.message}")
+                    failStart("Failed to start audio recording: ${e.message}")
                 }
             }
         }
@@ -507,8 +569,12 @@ class TranscriptionManager(
         audioRecorder.stopRecording()
 
         if (wasStreaming && !discard) {
+            discardPendingFinal = false
+            finalizingUntilMs = SystemClock.elapsedRealtime() + FINALIZING_WINDOW_MS
             currentEngine?.endSession()
         } else {
+            discardPendingFinal = discard
+            finalizingUntilMs = 0L
             if (discard) currentEngine?.clearAudioBuffer()
             currentEngine?.endSession()
             synchronized(audioBuffer) { audioBuffer.clear() }
@@ -528,13 +594,22 @@ class TranscriptionManager(
         isFinal: Boolean,
         currentScope: CoroutineScope
     ) {
-        if (isFinal && !isListening && engine.engineId == CohereEngine.ENGINE_ID) {
-            Handler(Looper.getMainLooper()).post { deliverTranscript(text, isFinal) }
+        if (isFinal && discardPendingFinal) return
+
+        val withinFinalizingWindow = isFinal &&
+            (SystemClock.elapsedRealtime() <= finalizingUntilMs ||
+                engine.engineId == CohereEngine.ENGINE_ID)
+        if (withinFinalizingWindow && !isListening) {
+            mainHandler.post {
+                if (!discardPendingFinal) deliverTranscript(text, isFinal)
+            }
             return
         }
 
         currentScope.launch(Dispatchers.Main) {
-            if (isListening) deliverTranscript(text, isFinal)
+            if (isListening || (withinFinalizingWindow && !discardPendingFinal)) {
+                deliverTranscript(text, isFinal)
+            }
         }
     }
 
@@ -641,6 +716,9 @@ class TranscriptionManager(
     }
 
     fun release() {
+        discardPendingFinal = true
+        finalizingUntilMs = 0L
+        mainHandler.removeCallbacksAndMessages(null)
         stopListening()
         deepgramEngine.release()
         cohereEngine.release()
