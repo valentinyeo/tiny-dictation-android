@@ -105,7 +105,7 @@ adb pull /sdcard/window.xml
    `testDebugUnitTest`, `lintDebug` and `assembleDebug` on an `ubuntu-latest` runner. The
    pure-Kotlin and protocol tests live in `app/src/test/java/com/tinydictation/android/transcription/`
    and cover `StreamGate`, Deepgram protocol, socket events, errors and usage.
-   Read the run with `gh pr checks <pr>`; never build locally to reproduce it.
+   Run `~/.local/share/vstack/tools/gh-wrapper/wait-checks valentinyeo/tiny-dictation-android <pr>` and `tools/verify-apk.sh <github-actions-run-id>` to verify CI checks, release APK signing, and APK contents without building locally.
 
 Put the log and the run link in a PR comment, not in the PR body.
 
@@ -130,3 +130,4 @@ current leaves the user with no keyboard, so always `ime set` the stock keyboard
 - Design-level proof of the mic and stream states, with no phone needed:
   `.claude/skills/formal-verify/SKILL.md` and `formal/check.sh`.
 - Release signing and the keystore setup: `SIGNING.md`.
+- Executable APK verification helper (downloads release-apk-arm64 artifact, verifies release signer, inspects native libs, runs ADB doctor if phone attached): `tools/verify-apk.sh <github-actions-run-id>`.
