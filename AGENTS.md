@@ -1,247 +1,79 @@
 # AGENTS.md - Tiny Dictation Android
 
-## Overview
-This is an Android keyboard app built with Kotlin that provides voice dictation capabilities. The app uses Android's Input Method Framework to replace the system keyboard.
+Voice dictation keyboard for Android. Kotlin plus XML layouts and view binding. No Compose.
 
-## Build System & Commands
+- Lane: `fast-pr` (`.ship-lane`). One small PR per ticket, green CI on the exact head,
+  squash merge, then live proof on the ticket before Done.
+- App id `com.tinydictation.android`. minSdk 26, compile and target SDK 34, JVM 17, Gradle
+  8.2, AGP 8.2.0, Kotlin 1.9.21. Release APKs split per ABI: arm64-v8a, armeabi-v7a.
+- Version and changelog: `versionCode`/`versionName` in `app/build.gradle.kts`; changelog in `app/src/main/java/com/tinydictation/android/settings/AboutActivity.kt`.
+- No code comments anywhere. `tools/strip-comments.mjs --check` fails CI on one.
 
-### Build Commands
-```bash
-# Standard debug build (recommended)
-nice -n 19 ./gradlew assembleDebug --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx512m"
+## Never build on this host
+This VPS is shared. Do not run `./gradlew`, Gradle, or any Android build or test here.
+Everything compiles and tests on GitHub-hosted `ubuntu-latest` runners.
 
-# Release build
-./gradlew assembleRelease
+The gate is CI, run by `.github/workflows/ci.yml` on pull_request and push to master:
 
-# Clean and rebuild
-./gradlew clean assembleDebug
+```
+./gradlew detekt testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon
 ```
 
-### Output Locations
-- Debug APK: `app/build/outputs/apk/debug/app-arm64-v8a-debug.apk`
-- Debug APK (armeabi-v7a): `app/build/outputs/apk/debug/app-armeabi-v7a-debug.apk`
-- Release APK: `app/build/outputs/apk/release/`
+CI also runs `tools/strip-comments.mjs --check`, `tools/check_release_workflow.py`,
+`tools/check_release_signing.py`, the release workflow and update channel tests, and
+`tools/check_release_apk_signer.py` on the built APK. All jobs must stay under 20 minutes.
 
-### Gradle Configuration
-- **Gradle version**: 8.2
-- **Android SDK**: API 34 (compileSdk)
-- **Min SDK**: API 26
-- **Build tools**: Latest available
-- **Kotlin version**: Latest configured in gradle.build.kts
+Detekt is fenced by `config/detekt/detekt.yml` (long methods, large classes, cyclomatic
+complexity, line length, banned `!!`, generic catch). The trees excluded in
+`app/build.gradle.kts` are legacy and get fenced as Tickets 2-6 refactor them.
 
-### Testing Commands
-```bash
-# Run all instrumented tests
-./gradlew connectedDebugAndroidTest
+Releases ship from `.github/workflows/release.yml` on push to master, a `v*` tag, or manual
+dispatch. Signing comes from the `KEYSTORE_BASE64` secret and `tools/publish-update.sh`
+publishes the in-app update channel after the GitHub release.
 
-# Run unit tests
-./gradlew testDebugUnitTest
+## Packages and tests
+Under `app/src/main/java/com/tinydictation/android/`:
 
-# Run single test (replace with actual test class)
-./gradlew testDebugUnitTest --tests "com.tinydictation.android.AudioRecorderTest"
+| Package | Holds |
+|---------|-------|
+| `service` | `DictationKeyboardService` (the IME), accessibility service, autocorrect |
+| `transcription` | engine interface, manager, StreamGate, Deepgram client, wav encoder |
+| `transcription/engines`, `transcription/models` | Deepgram, Vosk, Sherpa-ONNX engines; model download |
+| `audio`, `vad` | `AudioRecorder` (16kHz PCM16 mono, VOICE_RECOGNITION), RMS voice detector |
+| `ai`, `commands` | Improve (Anthropic), next word prediction, spoken voice commands |
+| `history`, `snippet` | transcription and clipboard history; snippets |
+| `settings` | every settings screen |
+| `update` | in-app update check, download, verification and install |
+| `util` | preferences, debug log, audio focus, transcript filter |
 
-# Lint checks
-./gradlew lintDebug
+Unit tests are pure Kotlin under `app/src/test/java/com/tinydictation/android/`: StreamGate,
+Deepgram protocol and socket events, update manifest and verifier, debug log export. There is
+no instrumented test source set.
 
-# Type checking (via KAPT if configured)
-./gradlew compileDebugKotlin
-```
+## Keyboard UI
+1. Dictation bar, always visible, in `app/src/main/res/layout/view_keyboard.xml`. Button
+   order: Chevron, SelectAll, Emoji, Space, Language, Backspace, MIC, Enter, Keyboard,
+   History, Improve.
+2. Tabbed panel, hidden until the Keyboard button opens it, in
+   `app/src/main/res/layout/keyboard_tabbed_panel.xml`. Seven tabs: ABC, 123, Agent,
+   Shell, Snip, Clip, Hist.
 
-## Mandatory Workflow (NO EXCEPTIONS)
-Every code change MUST follow this sequence:
+Two invariants no change may break: never shrink the QWERTY key rows (they split height with
+`layout_weight="1"`, so overlay an existing strip and keep `KEYBOARD_CONFIG.md` current), and
+keep the MIC (`btnKeyboardMic`) centered in the dictation bar.
 
-1. **Make code changes**
-2. **Update version in app/build.gradle.kts** (increment versionCode + versionName)
-3. **Update changelog in SettingsActivity.kt** companion object
-4. **Build**: `nice -n 19 ./gradlew assembleDebug --no-daemon --max-workers=2 -Dorg.gradle.jvmargs="-Xmx512m"`
-5. **Copy APK**: `cp app/build/outputs/apk/debug/app-arm64-v8a-debug.apk /tmp/TinyDictation-v{VERSION}-arm64.apk`
-6. **Send to Telegram** (see CLAUDE.md for credentials)
-7. **COMMIT IMMEDIATELY**: `git add -A && git commit -m "v{VERSION}: {description}"`
-8. **PUSH IMMEDIATELY**: `git push origin master`
+## Verification
+- Phone run, end to end: `.claude/skills/verify/SKILL.md`, with per-area maps under
+  `.claude/skills/verify/features/`. That is the proof a ticket needs.
+- Design proof of the mic and stream states: `.claude/skills/formal-verify/SKILL.md`. Run
+  `formal/check.sh` (plain Java, allowed here); TLC must report
+  `Model checking completed. No error has been found.` Update
+  `formal/MicDictationMachine.tla` in the same PR as any change to mic states, socket
+  generations, finalization or the silence timeout.
+- Longer notes live in `docs/`; signing details in `SIGNING.md`.
 
-## Code Style Guidelines
-
-### Language
-- **Primary language**: Kotlin
-- **Target**: JVM 1.8+ (Android)
-
-### Naming Conventions
-- **Classes/Objects**: PascalCase (e.g., `DictationKeyboardService`, `AudioRecorder`)
-- **Functions/Methods**: camelCase (e.g., `startDictation()`, `toggleMic()`)
-- **Constants**: UPPER_SNAKE_CASE (e.g., `MAX_RETRY_ATTEMPTS`)
-- **Variables**: camelCase (e.g., `isRecording`, `audioBuffer`)
-- **Properties**: camelCase, nullable types use `?` (e.g., `audioRecorder: AudioRecorder?`)
-
-### Imports Organization
-```kotlin
-// Android system imports (first)
-import android.content.Context
-import android.media.AudioRecord
-import android.Manifest
-
-// Androidx imports (second)
-import androidx.core.app.ActivityCompat
-import androidx.lifecycle.ViewModel
-
-// Third-party libraries (third, alphabetical)
-import com.deepgram.api.DeepgramClient
-import kotlinx.coroutines.*
-
-// Project imports (last, full path)
-import com.tinydictation.android.AudioRecorder
-import com.tinydictation.android.ui.DictationBar
-```
-
-### Formatting & Structure
-- **Indentation**: 4 spaces (Kotlin standard)
-- **Line length**: 100 characters max
-- **Braces**: K&R style
-```kotlin
-class DictationManager(private val context: Context) {
-
-    fun startRecording() {
-        try {
-            audioRecorder?.startRecording()
-            isRecording = true
-        } catch (e: Exception) {
-            handleRecordingError(e)
-        }
-    }
-}
-```
-- **Colon spacing**: No space before colon (`: `), space after
-```kotlin
-class AudioRecorder(private val context: Context) : Thread() {
-    // Correct
-}
-```
-
-### Type Annotations & Nullability
-- **Nullable types**: Use `?` operator explicitly
-- **Avoid `!!`**: Use safe calls `?.` and elvis operator `?:`
-- **Late initialization**: Use `lateinit var` for non-null properties set after init
-```kotlin
-private lateinit var audioRecord: AudioRecord
-private var currentTranscription: String? = null
-
-fun initialize() {
-    audioRecord = AudioRecord(...)
-}
-
-fun getCurrentTranscription(): String {
-    return currentTranscription ?: ""
-}
-```
-
-### Error Handling
-- **Exceptions**: Catch specific exceptions, not generic Exception
-- **Logging**: Use Android Log utility or custom DebugLog
-- **Resources**: Properly close/closeable resources in finally blocks or use `use{}` 
-```kotlin
-// Preferred: use() extension
-audioRecord.use { recorder ->
-    recorder.startRecording()
-    // Process audio
-}
-
-// Manual cleanup if needed
-try {
-    audioRecord.startRecording()
-    isRecording = true
-} catch (e: IllegalStateException) {
-    Log.e(TAG, "Failed to start recording", e)
-    handleRecordingError(e)
-} catch (e: SecurityException) {
-    requestPermissions()
-} finally {
-    audioRecord.release()
-}
-```
-
-### Android Specific Guidelines
-
-#### Permissions
-- Check permissions before using features requiring them
-- Request permissions at appropriate times
-- Handle permission denial gracefully
-
-#### Coroutines & Threading
-- Use Kotlin coroutines for async operations
-- Use appropriate dispatchers (IO for network/DB, Main for UI)
-- Avoid blocking operations on main thread
-
-#### Resources & Context
-- Use application context when possible
-- Properly handle activity/fragment lifecycle
-- Follow Android memory management best practices
-
-#### UI Components (Compose)
-- Use `@Composable` functions for UI
-- Follow Jetpack Compose best practices
-- Use `remember{}` for state that survives recomposition
-- Handle side effects with `LaunchedEffect`
-
-#### Services & Lifecycle
-- Properly manage Android service lifecycle
-- Use `onCreate()`, `onDestroy()` appropriately
-- Handle foreground/background transitions
-
-### File Organization
-- **Package structure**: `com.tinydictation.android.*`
-- **Subpackages**:
-  - `.ui.*` - UI related classes
-  - `.service.*` - Android services
-  - `.transcription.*` - Transcription engines
-  - `.utils.*` - Utility classes
-
-### Testing Guidelines
-- Use JUnit for unit tests
-- Use Espresso for UI tests
-- Mock dependencies using Mockito
-- Place tests in `app/src/test/` (unit) or `app/src/androidTest/` (instrumented)
-
-### Security Practices
-- No secrets in code (API keys should be in secure config)
-- Validate input data
-- Use HTTPS for network calls
-- Handle sensitive data appropriately
-
-### Documentation
-- Use KDoc for public API docs
-- Inline comments for complex logic
-- Clear, descriptive names over comments
-
-### Version Management
-- Update `versionCode` and `versionName` in `app/build.gradle.kts`
-- Document changes in `SettingsActivity.kt` CHANGELOG
-- Semantic versioning: patch.minor.major
-
-### CI/CD Integration
-- GitHub Actions workflows in `.github/workflows/`
-- Release artifacts via GitHub Releases
-- APK signing via keystore (see `SINGING.md`)
-
-## Project-Specific Rules
-
-### Dictation Keyboard Architecture
-- **Dictation Bar**: Always visible bottom bar with MIC button
-- **Tabbed Panel**: Slide-out panels above dictation bar
-- **MIC Button**: Centered for thumb access, auto-starts dictation
-- **Scroll behavior**: MIC stays centered on screen
-
-### Audio Configuration
-- Sample rate: 16kHz
-- Format: PCM 16-bit mono  
-- Chunk size: 20ms
-- Audio source: VOICE_RECOGNITION
-
-### Transcription Engines
-- Deepgram (cloud) - requires API key
-- Vosk (offline) - ~45MB models
-- Sherpa-ONNX/Whisper (offline) - high quality, ~75MB
-
-### Accessibility Setup
-- Enable accessibility service in Settings > Accessibility
-- Requires Android 13+ manifest permissions
-
-This document serves as a quick reference for agents working in this codebase. Always verify current practices by examining existing code in the repo.
+## Shipping
+1. Change the code, bump `versionCode` and `versionName`, update the changelog.
+2. Push, open one pull request against `master`. Never merge it yourself.
+3. Watch CI on the head and fix red. Do not bypass it.
+4. Prove it on the phone and put the evidence on the ticket, not only in the PR.

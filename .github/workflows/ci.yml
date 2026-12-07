@@ -16,7 +16,7 @@ jobs:
   android-test:
     name: android-test
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -63,7 +63,7 @@ jobs:
             printf 'RELEASE_KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
           } >> "$GITHUB_ENV"
 
-      - run: ./gradlew testDebugUnitTest assembleDebug assembleRelease --no-daemon -Dorg.gradle.jvmargs="-Xmx1024m -XX:MaxMetaspaceSize=1g"
+      - run: ./gradlew detekt testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon -Dorg.gradle.jvmargs="-Xmx1024m -XX:MaxMetaspaceSize=1g"
       - name: Remove signing credentials
         if: always()
         run: |
@@ -89,7 +89,9 @@ jobs:
         if: failure()
         with:
           name: test-reports
-          path: app/build/reports/tests
+          path: |
+            app/build/reports
+            app/build/test-results
 
   update-channel:
     name: update-channel

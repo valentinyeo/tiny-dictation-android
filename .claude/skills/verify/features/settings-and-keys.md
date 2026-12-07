@@ -1,0 +1,61 @@
+# Settings and keys
+
+## Sub-features
+
+- Settings home: `app/src/main/java/com/tinydictation/android/SettingsActivity.kt`, layout
+  `app/src/main/res/layout/activity_settings_main.xml`
+- API keys: `app/src/main/java/com/tinydictation/android/settings/ApiKeysSettingsActivity.kt`
+  stores the Deepgram and Anthropic keys in encrypted preferences through
+  `app/src/main/java/com/tinydictation/android/util/PreferenceManager.kt`
+- Transcription: `app/src/main/java/com/tinydictation/android/settings/TranscriptionSettingsActivity.kt`
+  picks the engine, model, language and fallback
+- Audio: `app/src/main/java/com/tinydictation/android/settings/AudioSettingsActivity.kt`
+  covers mic choice, pause media and the silence auto-stop window
+- Offline models: `app/src/main/java/com/tinydictation/android/settings/OfflineModelsActivity.kt`
+  downloads Vosk and Whisper models through
+  `app/src/main/java/com/tinydictation/android/transcription/models/ModelManager.kt`
+- Appearance: `app/src/main/java/com/tinydictation/android/settings/AppearanceSettingsActivity.kt`
+  covers theme, number row, panel visibility and dictation bar buttons
+- Permissions: `app/src/main/java/com/tinydictation/android/settings/PermissionsActivity.kt`
+- About: `app/src/main/java/com/tinydictation/android/settings/AboutActivity.kt` shows the
+  version, the changelog and the exportable debug log
+- History: `app/src/main/java/com/tinydictation/android/HistoryActivity.kt`, layout
+  `app/src/main/res/layout/activity_history.xml`
+
+## How to get to it (user POV)
+
+1. Open the Tiny Dictation app from the launcher. The settings home is the launcher screen.
+2. Tap a row to open that screen. Every row is a category, not a toggle.
+3. Enter the Deepgram and Anthropic keys on the API Keys screen, then leave and return to
+   confirm the field is filled.
+4. On About, tap the version row to see the changelog and copy the debug log.
+5. On Permissions, enable the accessibility service, then allow restricted settings on
+   Android 13 and later.
+
+## Driving it with adb
+
+```
+adb shell am start -n com.tinydictation.android/.SettingsActivity
+adb shell am start -n com.tinydictation.android/.settings.ApiKeysSettingsActivity
+adb shell pm grant com.tinydictation.android android.permission.RECORD_AUDIO
+adb shell dumpsys package com.tinydictation.android | head -40
+adb shell uiautomator dump /sdcard/window.xml && adb pull /sdcard/window.xml
+```
+
+Every settings sub-screen is an activity with `exported="false"`, so `am start` works from
+adb shell only because shell holds the same uid privilege on a debug build. On a release
+build drive the rows by tapping instead.
+
+## Gotchas
+
+- Keys live in encrypted shared preferences. A restore onto a new phone without the app
+  data loses them, which shows up as a clean "no key" error, not a crash.
+- Version and changelog come from `app/build.gradle.kts` and the About screen. Bump both
+  in the same commit as a user-visible change.
+- Release signing needs `RELEASE_KEYSTORE_FILE`, `RELEASE_KEYSTORE_PASSWORD`,
+  `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD`; a release build fails without them rather
+  than shipping unsigned. CI decodes the `KEYSTORE_BASE64` secret into all four. `SIGNING.md`
+  has the keystore script.
+- Offline model downloads are large. Test them on Wi-Fi and check the downloaded size in
+  Settings > Offline Models before claiming the engine works.
+- Exported debug logs contain no keys, but read one before pasting it into a ticket.

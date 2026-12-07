@@ -2,23 +2,28 @@ name: Release APK
 
 on:
   push:
+    branches:
+      - master
     tags:
       - 'v*'
-    branches:
-      - 'claude/**'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version name (e.g., 1.0.0)'
-        required: true
-        default: '1.1.0'
+        description: 'Version name (e.g., 1.44.1). Empty uses versionName from app/build.gradle.kts'
+        required: false
+        default: ''
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
 
     steps:
       - name: Checkout code
@@ -32,8 +37,6 @@ jobs:
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
-        with:
-          cache-disabled: true
 
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
@@ -60,7 +63,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build APK
-        run: ./gradlew assembleRelease
+        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
       - name: Remove signing credentials
         if: always()
@@ -77,19 +80,17 @@ jobs:
       - name: Get version info
         id: version
         run: |
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            echo "version=${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-            echo "tag=v${{ github.event.inputs.version }}" >> $GITHUB_OUTPUT
-          elif [[ "${{ github.ref }}" == refs/tags/* ]]; then
-            echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-            echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
-          else
-            # Extract version from build.gradle.kts
-            VERSION=$(grep 'versionName' app/build.gradle.kts | head -1 | sed 's/.*"\(.*\)".*/\1/')
-            echo "version=$VERSION" >> $GITHUB_OUTPUT
-            echo "tag=v$VERSION" >> $GITHUB_OUTPUT
-          fi
-          echo "date=$(date +'%Y-%m-%d')" >> $GITHUB_OUTPUT
+          set -euo pipefail
+          GRADLE_VERSION=$(grep 'versionName' app/build.gradle.kts | head -1 | sed 's/.*"\(.*\)".*/\1/')
+          INPUT_VERSION="${{ github.event.inputs.version }}"
+          case "${GITHUB_REF}" in
+            refs/tags/*) VERSION="${GITHUB_REF#refs/tags/v}" ;;
+            *) VERSION="${INPUT_VERSION:-$GRADLE_VERSION}" ;;
+          esac
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
+          echo "date=$(date +'%Y-%m-%d')" >> "$GITHUB_OUTPUT"
+          echo "Releasing v$VERSION"
 
       - name: Rename APKs
         env:
@@ -102,12 +103,13 @@ jobs:
             ABI=${ABI%-release.apk}
             mv "$apk" "dist/TinyDictation-${VERSION}-${ABI}.apk"
           done
+          ls -la dist
 
       - name: Verify release APK signers
         run: python3 tools/check_release_apk_signer.py dist/TinyDictation-*.apk
 
       - name: Create Release
-        uses: softprops/action-gh-release@v1
+        uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
           name: Tiny Dictation v${{ steps.version.outputs.version }}
@@ -115,6 +117,7 @@ jobs:
             ## Tiny Dictation v${{ steps.version.outputs.version }}
 
             Released: ${{ steps.version.outputs.date }}
+            Commit: ${{ github.sha }}
 
             ### Download
             Choose the APK for your device architecture:

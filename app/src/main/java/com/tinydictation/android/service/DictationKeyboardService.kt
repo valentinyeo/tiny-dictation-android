@@ -1,5 +1,6 @@
 package com.tinydictation.android.service
 
+import android.Manifest
 import android.animation.ObjectAnimator
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -1205,12 +1206,17 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
                 initializeTranscriptionManager()
             }
             transcriptionManager?.let { manager ->
-                try {
-                    manager.startListening()
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error starting listening after unmute", e)
-                    DebugLog.e("DictationKeyboardService: Error starting after unmute - ${e.message}")
-                    Toast.makeText(this, "Failed to start recording: ${e.message}", Toast.LENGTH_SHORT).show()
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    try {
+                        manager.startListening()
+                    } catch (e: SecurityException) {
+                        Log.e(TAG, "Missing audio permission after unmute", e)
+                        DebugLog.e("DictationKeyboardService: Missing audio permission after unmute")
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Error starting listening after unmute", e)
+                        DebugLog.e("DictationKeyboardService: Error starting after unmute - ${e.message}")
+                        Toast.makeText(this, "Failed to start recording: ${e.message}", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         }
@@ -1241,10 +1247,14 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
                             initializeTranscriptionManager()
                         }
                         transcriptionManager?.let { manager ->
-                            try {
-                                manager.startListening()
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Error restarting after audio playback ended", e)
+                            if (ContextCompat.checkSelfPermission(this@DictationKeyboardService, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                try {
+                                    manager.startListening()
+                                } catch (e: SecurityException) {
+                                    Log.e(TAG, "Missing audio permission after playback ended", e)
+                                } catch (e: Exception) {
+                                    Log.e(TAG, "Error restarting after audio playback ended", e)
+                                }
                             }
                         }
                         updateMicButton()
@@ -1300,10 +1310,14 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
             initializeTranscriptionManager()
         }
         transcriptionManager?.let { manager ->
-            try {
-                manager.startListening()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error starting after PTT exit", e)
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                try {
+                    manager.startListening()
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "Missing audio permission after PTT exit", e)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error starting after PTT exit", e)
+                }
             }
         }
 
@@ -1315,12 +1329,19 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
             initializeTranscriptionManager()
         }
         transcriptionManager?.let { manager ->
-            try {
-                manager.startBufferingOnly()
-                updateMicButton()
-            } catch (e: Exception) {
-                Log.e(TAG, "PTT buffering start failed", e)
-                DebugLog.e("DictationKeyboardService: PTT buffering failed - ${e.message}")
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                try {
+                    manager.startBufferingOnly()
+                    updateMicButton()
+                } catch (e: SecurityException) {
+                    Log.e(TAG, "PTT buffering missing audio permission", e)
+                    isPttRecording = false
+                } catch (e: Exception) {
+                    Log.e(TAG, "PTT buffering start failed", e)
+                    DebugLog.e("DictationKeyboardService: PTT buffering failed - ${e.message}")
+                    isPttRecording = false
+                }
+            } else {
                 isPttRecording = false
             }
         }
@@ -1400,15 +1421,19 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
             updateMicButton()
 
             Handler(Looper.getMainLooper()).postDelayed({
-                try {
-                    transcriptionManager?.startListening()
-                    isRecording = true
-                    isStandby = true
-                    updateMicButton()
-                    DebugLog.i("DictationKeyboardService: Restarted after language change")
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to restart after language change", e)
-                    DebugLog.e("DictationKeyboardService: Restart failed - ${e.message}")
+                if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    try {
+                        transcriptionManager?.startListening()
+                        isRecording = true
+                        isStandby = true
+                        updateMicButton()
+                        DebugLog.i("DictationKeyboardService: Restarted after language change")
+                    } catch (e: SecurityException) {
+                        Log.e(TAG, "Missing audio permission after language change", e)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to restart after language change", e)
+                        DebugLog.e("DictationKeyboardService: Restart failed - ${e.message}")
+                    }
                 }
             }, 150)
         } else {
