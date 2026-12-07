@@ -27,8 +27,6 @@ class PreferenceManager(context: Context) {
         private const val KEY_ENDPOINTING_MS = "endpointing_ms"
         private const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
         private const val KEY_TRANSCRIPTION_ENGINE = "transcription_engine"
-        private const val KEY_AUTO_FALLBACK = "auto_fallback_offline"
-        private const val KEY_WHISPER_MODEL = "whisper_model"
         private const val KEY_USE_HEADPHONE_MIC = "use_headphone_mic"
         private const val KEY_SHOW_NOTE_BUBBLE = "show_note_bubble"
         private const val KEY_NOTE_APP_PACKAGE = "note_app_package"
@@ -77,13 +75,11 @@ class PreferenceManager(context: Context) {
         const val DEFAULT_ENDPOINTING_MS = 300
 
         const val ENGINE_DEEPGRAM = "deepgram"
-        const val ENGINE_VOSK = "vosk"
-        const val ENGINE_SHERPA_ONNX = "sherpa-onnx"
 
-        const val WHISPER_TINY = "whisper-tiny"
-        const val WHISPER_BASE = "whisper-base"
-        const val WHISPER_SMALL = "whisper-small"
-        const val DEFAULT_WHISPER_MODEL = WHISPER_TINY
+        private const val LEGACY_ENGINE_VOSK = "vosk"
+        private const val LEGACY_ENGINE_SHERPA_ONNX = "sherpa-onnx"
+        private const val LEGACY_UNIFIED_VOSK = "offline:vosk"
+        private const val LEGACY_UNIFIED_WHISPER = "offline:whisper"
 
         const val THEME_SYSTEM = "system"
         const val THEME_LIGHT = "light"
@@ -111,17 +107,8 @@ class PreferenceManager(context: Context) {
         private const val KEY_DEEPGRAM_MODEL = "deepgram_model"
         private const val KEY_AUTO_DETECT_LANGUAGE = "auto_detect_language"
         private const val KEY_UNIFIED_PROVIDER = "unified_provider"
-        private const val KEY_FALLBACK_MODEL = "fallback_model"
-
-        const val FALLBACK_VOSK_EN = "vosk:en"
-        const val FALLBACK_VOSK_DE = "vosk:de"
-        const val FALLBACK_WHISPER_TINY = "whisper:tiny"
-        const val FALLBACK_WHISPER_BASE = "whisper:base"
-        const val FALLBACK_WHISPER_SMALL = "whisper:small"
 
         const val UNIFIED_DEEPGRAM = "cloud:deepgram"
-        const val UNIFIED_VOSK = "offline:vosk"
-        const val UNIFIED_WHISPER = "offline:whisper"
 
         private const val KEY_DEEPGRAM_NUMERALS = "deepgram_numerals"
         private const val KEY_DEEPGRAM_DICTATION = "deepgram_dictation"
@@ -235,28 +222,15 @@ class PreferenceManager(context: Context) {
 
 
     fun getTranscriptionEngine(): String {
-        return prefs.getString(KEY_TRANSCRIPTION_ENGINE, ENGINE_DEEPGRAM) ?: ENGINE_DEEPGRAM
+        val stored = prefs.getString(KEY_TRANSCRIPTION_ENGINE, ENGINE_DEEPGRAM) ?: ENGINE_DEEPGRAM
+        return when (stored) {
+            LEGACY_ENGINE_VOSK, LEGACY_ENGINE_SHERPA_ONNX -> ENGINE_DEEPGRAM
+            else -> stored
+        }
     }
 
     fun setTranscriptionEngine(engineId: String) {
         prefs.edit().putString(KEY_TRANSCRIPTION_ENGINE, engineId).apply()
-    }
-
-    fun getAutoFallback(): Boolean {
-        return prefs.getBoolean(KEY_AUTO_FALLBACK, true)
-    }
-
-    fun setAutoFallback(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_AUTO_FALLBACK, enabled).apply()
-    }
-
-
-    fun getWhisperModel(): String {
-        return prefs.getString(KEY_WHISPER_MODEL, DEFAULT_WHISPER_MODEL) ?: DEFAULT_WHISPER_MODEL
-    }
-
-    fun setWhisperModel(modelId: String) {
-        prefs.edit().putString(KEY_WHISPER_MODEL, modelId).apply()
     }
 
 
@@ -389,13 +363,7 @@ class PreferenceManager(context: Context) {
     }
 
     fun currentProviderSupportsAutoDetect(): Boolean {
-        val unified = getUnifiedProvider()
-        return when {
-            unified == UNIFIED_VOSK -> false
-            unified == UNIFIED_WHISPER -> true
-            unified == UNIFIED_DEEPGRAM -> getDeepgramModel() == DEEPGRAM_NOVA_3
-            else -> false
-        }
+        return getUnifiedProvider() == UNIFIED_DEEPGRAM && getDeepgramModel() == DEEPGRAM_NOVA_3
     }
 
     fun currentProviderNeedsLanguageToggle(): Boolean {
@@ -405,13 +373,9 @@ class PreferenceManager(context: Context) {
 
     fun getUnifiedProvider(): String {
         val stored = prefs.getString(KEY_UNIFIED_PROVIDER, null)
-        if (stored != null) return stored
-
-        val engine = getTranscriptionEngine()
-        return when (engine) {
-            ENGINE_VOSK -> UNIFIED_VOSK
-            ENGINE_SHERPA_ONNX -> UNIFIED_WHISPER
-            else -> UNIFIED_DEEPGRAM
+        return when (stored) {
+            null, LEGACY_UNIFIED_VOSK, LEGACY_UNIFIED_WHISPER -> UNIFIED_DEEPGRAM
+            else -> stored
         }
     }
 
@@ -420,35 +384,11 @@ class PreferenceManager(context: Context) {
 
         if (provider.startsWith("cloud:")) {
             setTranscriptionEngine(ENGINE_DEEPGRAM)
-        } else if (provider == UNIFIED_VOSK) {
-            setTranscriptionEngine(ENGINE_VOSK)
-        } else if (provider == UNIFIED_WHISPER) {
-            setTranscriptionEngine(ENGINE_SHERPA_ONNX)
         }
     }
 
     fun isCloudProvider(): Boolean {
         return getUnifiedProvider().startsWith("cloud:")
-    }
-
-    fun isOfflineProvider(): Boolean {
-        return getUnifiedProvider().startsWith("offline:")
-    }
-
-    fun getFallbackModel(): String? {
-        return prefs.getString(KEY_FALLBACK_MODEL, null)
-    }
-
-    fun setFallbackModel(model: String?) {
-        if (model == null) {
-            prefs.edit().remove(KEY_FALLBACK_MODEL).apply()
-        } else {
-            prefs.edit().putString(KEY_FALLBACK_MODEL, model).apply()
-        }
-    }
-
-    fun hasFallbackModel(): Boolean {
-        return !getFallbackModel().isNullOrBlank()
     }
 
 

@@ -52,8 +52,7 @@ Run these before you blame the app.
   Settings > Accessibility, and on Android 13+ to allow restricted settings first. Check
   it with `adb shell settings get secure enabled_accessibility_services`.
 - Cloud dictation needs a Deepgram key in Settings > API Keys. Without it the app should
-  fall back to an offline engine or show the clean error from TRIA-15, not a fake
-  connection failure.
+  show the clean error from TRIA-15, not a fake connection failure.
 - `app/src/main/AndroidManifest.xml` lists every permission the build asks for. Read it
   before you assume a permission is optional.
 

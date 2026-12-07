@@ -102,7 +102,6 @@ This project uses GitHub Actions for continuous builds:
 ## Future Enhancements
 
 - [ ] Silero VAD for improved speech detection
-- [ ] Local Whisper support (offline mode)
 - [ ] German language support
 - [ ] Text replacements/expansions
 - [ ] Voice commands ("new line", "period", etc.)
