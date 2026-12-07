@@ -43,6 +43,19 @@ class CohereProtocolTest {
         return disposition.substringAfter("name=\"").substringBefore('"')
     }
 
+    private fun partValues(body: MultipartBody): Map<String, String> {
+        val values = linkedMapOf<String, String>()
+        for (part in body.parts) {
+            val disposition = part.headers?.get("Content-Disposition").orEmpty()
+            val name = partName(disposition)
+            if (name == "file") continue
+            val buffer = okio.Buffer()
+            part.body.writeTo(buffer)
+            values[name] = buffer.readUtf8()
+        }
+        return values
+    }
+
     private fun littleEndianInt(bytes: ByteArray, offset: Int): Int {
         return (bytes[offset].toInt() and BYTE_MASK) or
             ((bytes[offset + 1].toInt() and BYTE_MASK) shl SHIFT_8) or
@@ -64,14 +77,41 @@ class CohereProtocolTest {
     }
 
     @Test
-    fun multipartOmitsLanguageWhenAbsent() {
-        val body = CohereProtocol.buildMultipartBody(
+    fun multipartAlwaysCarriesLanguagePartBeforeFile() {
+        val english = CohereProtocol.buildMultipartBody(
+            wavBytes = pcmBytes(SAMPLE_COUNT),
+            model = CohereProtocol.MODEL_TRANSCRIBE_2,
+            language = "en"
+        )
+        val german = CohereProtocol.buildMultipartBody(
             wavBytes = pcmBytes(SAMPLE_COUNT),
             model = CohereProtocol.MODEL_TRANSCRIBE_2_NANO,
-            language = null
+            language = "de"
+        )
+        val automatic = CohereProtocol.buildMultipartBody(
+            wavBytes = pcmBytes(SAMPLE_COUNT),
+            model = CohereProtocol.MODEL_TRANSCRIBE_2,
+            language = CohereProtocol.AUTO_LANGUAGE
         )
 
-        assertThat(partNames(body)).containsExactly("model", "transcript_mode", "file").inOrder()
+        assertThat(partNames(english)).containsExactly("model", "language", "transcript_mode", "file").inOrder()
+        assertThat(partNames(german)).containsExactly("model", "language", "transcript_mode", "file").inOrder()
+        assertThat(partNames(automatic)).containsExactly("model", "language", "transcript_mode", "file").inOrder()
+        assertThat(partValues(english)["language"]).isEqualTo("en")
+        assertThat(partValues(german)["language"]).isEqualTo("de")
+        assertThat(partValues(automatic)["language"]).isEqualTo("auto")
+    }
+
+    @Test
+    fun multipartDefaultsBlankLanguageToAuto() {
+        val blank = CohereProtocol.buildMultipartBody(
+            wavBytes = pcmBytes(SAMPLE_COUNT),
+            model = CohereProtocol.MODEL_TRANSCRIBE_2,
+            language = "   "
+        )
+
+        assertThat(partNames(blank)).containsExactly("model", "language", "transcript_mode", "file").inOrder()
+        assertThat(partValues(blank)["language"]).isEqualTo("auto")
     }
 
     @Test
@@ -104,18 +144,18 @@ class CohereProtocolTest {
     }
 
     @Test
-    fun normalizeLanguageReturnsNullWhenAutoDetectIsOn() {
-        assertThat(CohereProtocol.normalizeLanguage("en", autoDetect = true)).isNull()
-        assertThat(CohereProtocol.normalizeLanguage("de", autoDetect = true)).isNull()
+    fun normalizeLanguageReturnsAutoWhenAutoDetectIsOn() {
+        assertThat(CohereProtocol.normalizeLanguage("en", autoDetect = true)).isEqualTo("auto")
+        assertThat(CohereProtocol.normalizeLanguage("de", autoDetect = true)).isEqualTo("auto")
     }
 
     @Test
-    fun normalizeLanguageReturnsNullForMultiAndAuto() {
-        assertThat(CohereProtocol.normalizeLanguage("multi", autoDetect = false)).isNull()
-        assertThat(CohereProtocol.normalizeLanguage("MULTI", autoDetect = false)).isNull()
-        assertThat(CohereProtocol.normalizeLanguage("auto", autoDetect = false)).isNull()
-        assertThat(CohereProtocol.normalizeLanguage("", autoDetect = false)).isNull()
-        assertThat(CohereProtocol.normalizeLanguage("   ", autoDetect = false)).isNull()
+    fun normalizeLanguageReturnsAutoForMultiAutoAndBlank() {
+        assertThat(CohereProtocol.normalizeLanguage("multi", autoDetect = false)).isEqualTo("auto")
+        assertThat(CohereProtocol.normalizeLanguage("MULTI", autoDetect = false)).isEqualTo("auto")
+        assertThat(CohereProtocol.normalizeLanguage("auto", autoDetect = false)).isEqualTo("auto")
+        assertThat(CohereProtocol.normalizeLanguage("", autoDetect = false)).isEqualTo("auto")
+        assertThat(CohereProtocol.normalizeLanguage("   ", autoDetect = false)).isEqualTo("auto")
     }
 
     @Test

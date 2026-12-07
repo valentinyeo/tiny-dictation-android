@@ -27,7 +27,7 @@ class CohereClient {
         apiKey: String,
         wavBytes: ByteArray,
         model: String,
-        language: String?
+        language: String
     ): Result<String> = withContext(Dispatchers.IO) {
         val request = Request.Builder()
             .url(CohereProtocol.ENDPOINT)

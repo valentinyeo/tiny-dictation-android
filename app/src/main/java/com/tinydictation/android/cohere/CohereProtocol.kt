@@ -14,6 +14,7 @@ object CohereProtocol {
     const val MODEL_TRANSCRIBE_2 = "cohere-transcribe-2.0"
     const val MODEL_TRANSCRIBE_2_NANO = "cohere-transcribe-2.0-nano"
     const val TRANSCRIPT_MODE_CLEAN = "clean"
+    const val AUTO_LANGUAGE = "auto"
 
     private const val FIELD_MODEL = "model"
     private const val FIELD_LANGUAGE = "language"
@@ -25,7 +26,6 @@ object CohereProtocol {
     private const val FILE_NAME = "audio.wav"
     private const val AUDIO_MEDIA_TYPE = "audio/wav"
     private const val MULTI_LANGUAGE = "multi"
-    private const val AUTO_LANGUAGE = "auto"
 
     private const val HTTP_UNAUTHORIZED = 401
     private const val HTTP_FORBIDDEN = 403
@@ -35,24 +35,24 @@ object CohereProtocol {
 
     private val WAV_MEDIA_TYPE = AUDIO_MEDIA_TYPE.toMediaType()
 
-    fun normalizeLanguage(language: String, autoDetect: Boolean): String? {
-        if (autoDetect) return null
+    fun normalizeLanguage(language: String, autoDetect: Boolean): String {
+        if (autoDetect) return AUTO_LANGUAGE
 
         val normalized = language.trim().lowercase()
-        return normalized.takeUnless { it.isBlank() || it == MULTI_LANGUAGE || it == AUTO_LANGUAGE }
+        val undetermined = normalized.isBlank() || normalized == MULTI_LANGUAGE || normalized == AUTO_LANGUAGE
+        return if (undetermined) AUTO_LANGUAGE else normalized
     }
 
     fun buildMultipartBody(
         wavBytes: ByteArray,
         model: String,
-        language: String?,
+        language: String,
         transcriptMode: String = TRANSCRIPT_MODE_CLEAN
     ): MultipartBody {
+        val requestLanguage = language.trim().ifBlank { AUTO_LANGUAGE }
         val builder = MultipartBody.Builder().setType(MultipartBody.FORM)
         builder.addFormDataPart(FIELD_MODEL, model)
-        if (!language.isNullOrBlank()) {
-            builder.addFormDataPart(FIELD_LANGUAGE, language)
-        }
+        builder.addFormDataPart(FIELD_LANGUAGE, requestLanguage)
         builder.addFormDataPart(FIELD_TRANSCRIPT_MODE, transcriptMode)
         builder.addFormDataPart(FIELD_FILE, FILE_NAME, wavBytes.toRequestBody(WAV_MEDIA_TYPE))
         return builder.build()
