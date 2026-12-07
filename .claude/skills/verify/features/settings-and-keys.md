@@ -5,8 +5,11 @@
 - Settings home: `app/src/main/java/com/tinydictation/android/SettingsActivity.kt`, layout
   `app/src/main/res/layout/activity_settings_main.xml`
 - API keys: `app/src/main/java/com/tinydictation/android/settings/ApiKeysSettingsActivity.kt`
-  stores the Deepgram, Cohere and Anthropic keys in encrypted preferences through
-  `app/src/main/java/com/tinydictation/android/util/PreferenceManager.kt`
+  stores the Deepgram, Cohere and Anthropic keys in cached `EncryptedSharedPreferences`
+  (`tiny_dictation_secure_prefs`) with automatic corruption recovery, while non-sensitive
+  settings live in plain `SharedPreferences` (`tiny_dictation_prefs`, migrated once
+  automatically) through `app/src/main/java/com/tinydictation/android/util/PreferenceManager.kt`
+  with `android:allowBackup="false"` in `AndroidManifest.xml`
 - Transcription: `app/src/main/java/com/tinydictation/android/settings/TranscriptionSettingsActivity.kt`
   picks the provider (Deepgram or Cohere Transcribe 2), the model and the language
 - Audio: `app/src/main/java/com/tinydictation/android/settings/AudioSettingsActivity.kt`

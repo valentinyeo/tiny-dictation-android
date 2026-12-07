@@ -7,7 +7,8 @@
   Emoji, Space, Language, Backspace, MIC, Enter, Keyboard, History, Improve.
 - Tabbed panel, hidden by default, opened with the Keyboard button:
   `app/src/main/res/layout/keyboard_tabbed_panel.xml`
-- Seven tabs: ABC, 123, Agent, Shell, Snip, Clip, Hist.
+- Seven tabs (`core/src/main/kotlin/com/tinydictation/core/PanelTab.kt`): ABC, 123, Agent,
+  Shell, Snip, Clip, Hist. The dictation bar History button opens `PanelTab.HISTORY` (tab 6).
   - ABC: `app/src/main/res/layout/keyboard_qwerty_panel.xml`
   - 123: `app/src/main/res/layout/keyboard_cursor_numpad_panel.xml`
   - Agent: `app/src/main/res/layout/keyboard_claude_panel.xml`
@@ -20,6 +21,7 @@
     `app/src/main/java/com/tinydictation/android/history/TranscriptionHistoryManager.kt`
 - Emoji panel: `app/src/main/res/layout/panel_emoji.xml`
 - Autocorrect and next word: `app/src/main/java/com/tinydictation/android/service/AutocorrectManager.kt`
+  (single-character backspace preserves active word tracking across `onUpdateSelection`).
 - Everything is Kotlin plus XML views with view binding. There is no Compose in this app.
 
 ## How to get to it (user POV)
