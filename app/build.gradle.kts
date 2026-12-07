@@ -12,8 +12,8 @@ android {
         applicationId = "com.tinydictation.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 379
-        versionName = "1.44.1"
+        versionCode = 380
+        versionName = "1.45.0"
         buildConfigField(
             "String",
             "UPDATE_MANIFEST_URL",
@@ -90,7 +90,6 @@ android {
     }
 
     buildFeatures {
-        viewBinding = true
         buildConfig = true
     }
 
@@ -140,8 +139,7 @@ tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
         "**/vad/**",
         "**/update/**",
         "**/HistoryActivity.kt",
-        "**/SettingsActivity.kt",
-        "**/MainActivity.kt"
+        "**/SettingsActivity.kt"
     )
 }
 
@@ -155,33 +153,21 @@ dependencies {
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.work:work-runtime-ktx:2.9.0")
 
-    implementation("com.alphacephei:vosk-android:0.3.47")
-
-    implementation(files("libs/sherpa-onnx-1.12.20.aar"))
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("com.google.android.material:material:1.11.0")
-    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.activity:activity-ktx:1.8.2")
 
-    implementation("androidx.lifecycle:lifecycle-service:2.7.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
-    implementation("org.tensorflow:tensorflow-lite:2.14.0")
-    implementation("org.tensorflow:tensorflow-lite-support:0.4.4")
-
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
 
     implementation("com.google.code.gson:gson:2.10.1")
 
-    implementation("org.apache.commons:commons-compress:1.26.0")
-
     implementation("androidx.emoji2:emoji2-emojipicker:1.4.0")
-
-    implementation("com.github.bumptech.glide:glide:4.16.0")
 
     testImplementation("org.junit.jupiter:junit-jupiter:5.10.2")
     testRuntimeOnly("org.junit.vintage:junit-vintage-engine:5.10.2")

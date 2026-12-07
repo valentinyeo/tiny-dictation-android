@@ -20,7 +20,6 @@ import com.tinydictation.android.settings.ApiKeysSettingsActivity
 import com.tinydictation.android.settings.AppearanceSettingsActivity
 import com.tinydictation.android.settings.AudioSettingsActivity
 import com.tinydictation.android.settings.DeepgramFeaturesSettingsActivity
-import com.tinydictation.android.settings.OfflineModelsActivity
 import com.tinydictation.android.settings.PermissionsActivity
 import com.tinydictation.android.settings.TranscriptionSettingsActivity
 import com.tinydictation.android.settings.UpdateActivity
@@ -86,12 +85,6 @@ class SettingsActivity : AppCompatActivity() {
                 subtitle = "Microphone, silence detection"
             ),
             SettingsCategory(
-                id = "offline_models",
-                icon = R.drawable.ic_download,
-                title = "Offline Models",
-                subtitle = "Download speech models"
-            ),
-            SettingsCategory(
                 id = "appearance",
                 icon = R.drawable.ic_palette,
                 title = "Appearance",
@@ -136,7 +129,6 @@ class SettingsActivity : AppCompatActivity() {
             "transcription" -> Intent(this, TranscriptionSettingsActivity::class.java)
             "voice_commands" -> Intent(this, VoiceCommandsActivity::class.java)
             "audio" -> Intent(this, AudioSettingsActivity::class.java)
-            "offline_models" -> Intent(this, OfflineModelsActivity::class.java)
             "appearance" -> Intent(this, AppearanceSettingsActivity::class.java)
             "deepgram_features" -> Intent(this, DeepgramFeaturesSettingsActivity::class.java)
             "permissions" -> Intent(this, PermissionsActivity::class.java)

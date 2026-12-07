@@ -38,7 +38,7 @@ Under `app/src/main/java/com/tinydictation/android/`:
 |---------|-------|
 | `service` | `DictationKeyboardService` (the IME), accessibility service, autocorrect |
 | `transcription` | engine interface, manager, StreamGate, Deepgram client, wav encoder |
-| `transcription/engines`, `transcription/models` | Deepgram, Vosk, Sherpa-ONNX engines; model download |
+| `transcription/engines` | Deepgram engine |
 | `audio`, `vad` | `AudioRecorder` (16kHz PCM16 mono, VOICE_RECOGNITION), RMS voice detector |
 | `ai`, `commands` | Improve (Anthropic), next word prediction, spoken voice commands |
 | `history`, `snippet` | transcription and clipboard history; snippets |

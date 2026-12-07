@@ -3,16 +3,12 @@ package com.tinydictation.android.transcription
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.RequiresPermission
 import androidx.core.content.ContextCompat
 import com.tinydictation.android.audio.AudioRecorder
 import com.tinydictation.android.transcription.engines.DeepgramEngine
-import com.tinydictation.android.transcription.engines.SherpaOnnxEngine
-import com.tinydictation.android.transcription.engines.VoskEngine
 import com.tinydictation.android.util.AudioFocusManager
 import com.tinydictation.android.util.DebugLog
 import com.tinydictation.android.util.PreferenceManager
@@ -50,6 +46,7 @@ class TranscriptionManager(
     private val audioRecorder = AudioRecorder()
     private val preferenceManager = context?.let { PreferenceManager(it) }
     private val audioFocusManager = context?.let { AudioFocusManager(it) }
+    private val deepgramEngine = DeepgramEngine(apiKey)
     private var currentEngine: TranscriptionEngine? = null
     private var scope: CoroutineScope? = null
     private var isListening = false
@@ -65,13 +62,7 @@ class TranscriptionManager(
     private val streamGate = StreamGate()
     private var directStreamingStartedAt: Long? = null
 
-    private val engines = mutableMapOf<String, TranscriptionEngine>()
-
     init {
-        engines[PreferenceManager.ENGINE_DEEPGRAM] = DeepgramEngine(apiKey)
-        engines[PreferenceManager.ENGINE_VOSK] = VoskEngine()
-        engines[PreferenceManager.ENGINE_SHERPA_ONNX] = SherpaOnnxEngine()
-
         currentLanguage = preferenceManager?.getLanguage() ?: "en"
     }
 
@@ -546,79 +537,26 @@ class TranscriptionManager(
         updateState(TranscriptionState.IDLE)
     }
 
-    private suspend fun selectEngine(): TranscriptionEngine? {
-        val ctx = context ?: return engines[PreferenceManager.ENGINE_DEEPGRAM]
+    private fun selectEngine(): TranscriptionEngine? {
+        val ctx = context ?: return deepgramEngine
 
         val preferenceManager = PreferenceManager(ctx)
-        val preferredEngineId = preferenceManager.getTranscriptionEngine()
-        val autoFallback = preferenceManager.getAutoFallback()
-        val whisperModel = preferenceManager.getWhisperModel()
+        val autoDetect = preferenceManager.getAutoDetectLanguage()
 
-        Log.d(TAG, "Preferred engine: $preferredEngineId, autoFallback: $autoFallback, whisperModel: $whisperModel")
-
-        if (preferredEngineId == PreferenceManager.ENGINE_DEEPGRAM) {
-            val autoDetect = preferenceManager.getAutoDetectLanguage()
-
-            if (autoFallback && !isNetworkAvailable(ctx)) {
-                Log.i(TAG, "No network, attempting fallback to offline engine")
-                DebugLog.i("TranscriptionManager: No network, falling back to offline")
-
-                val voskEngine = engines[PreferenceManager.ENGINE_VOSK]
-                if (voskEngine != null && voskEngine.isReady(ctx, currentLanguage)) {
-                    return voskEngine
-                }
-
-                val sherpaEngine = engines[PreferenceManager.ENGINE_SHERPA_ONNX]
-                if (sherpaEngine != null && sherpaEngine.isReady(ctx, whisperModel)) {
-                    (sherpaEngine as? SherpaOnnxEngine)?.setModelVariant(whisperModel)
-                    return sherpaEngine
-                }
-
-                Log.w(TAG, "No offline models available for fallback")
-                DebugLog.w("TranscriptionManager: No offline models available")
-            }
-
-            if (apiKey.isBlank()) {
-                Log.e(TAG, "Deepgram selected but no API key")
-                return null
-            }
-            val engine = engines[PreferenceManager.ENGINE_DEEPGRAM] as? DeepgramEngine
-            engine?.setModel(preferenceManager.getDeepgramModel())
-            if (autoDetect) engine?.setAutoDetectLanguage(true)
-            engine?.smartFormat = preferenceManager.getSmartFormat()
-            engine?.punctuate = preferenceManager.getAutoPunctuation()
-            engine?.keywords = preferenceManager.getDeepgramKeywords(currentLanguage)
-            engine?.replacements = preferenceManager.getDeepgramReplacements(currentLanguage)
-            engine?.numerals = preferenceManager.getDeepgramNumerals()
-            engine?.dictation = preferenceManager.getDeepgramDictation()
-            Log.i(TAG, "Using Deepgram engine with model ${preferenceManager.getDeepgramModel()}")
-            return engine
+        if (apiKey.isBlank()) {
+            Log.e(TAG, "Deepgram selected but no API key")
+            return null
         }
-
-        val engine = engines[preferredEngineId]
-
-        if (preferredEngineId == PreferenceManager.ENGINE_SHERPA_ONNX) {
-            (engine as? SherpaOnnxEngine)?.setModelVariant(whisperModel)
-            if (engine != null && !engine.isReady(ctx, whisperModel)) {
-                Log.e(TAG, "Whisper model $whisperModel not downloaded")
-                return null
-            }
-        } else if (engine != null && !engine.requiresInternet) {
-            if (!engine.isReady(ctx, currentLanguage)) {
-                Log.e(TAG, "Offline engine not ready (model not downloaded)")
-                return null
-            }
-        }
-
-        return engine
-    }
-
-    private fun isNetworkAvailable(context: Context): Boolean {
-        val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = connectivityManager.activeNetwork ?: return false
-        val capabilities = connectivityManager.getNetworkCapabilities(network) ?: return false
-        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-               capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        deepgramEngine.setModel(preferenceManager.getDeepgramModel())
+        if (autoDetect) deepgramEngine.setAutoDetectLanguage(true)
+        deepgramEngine.smartFormat = preferenceManager.getSmartFormat()
+        deepgramEngine.punctuate = preferenceManager.getAutoPunctuation()
+        deepgramEngine.keywords = preferenceManager.getDeepgramKeywords(currentLanguage)
+        deepgramEngine.replacements = preferenceManager.getDeepgramReplacements(currentLanguage)
+        deepgramEngine.numerals = preferenceManager.getDeepgramNumerals()
+        deepgramEngine.dictation = preferenceManager.getDeepgramDictation()
+        Log.i(TAG, "Using Deepgram engine with model ${preferenceManager.getDeepgramModel()}")
+        return deepgramEngine
     }
 
     private fun updateState(newState: TranscriptionState) {
@@ -646,8 +584,8 @@ class TranscriptionManager(
     fun getActiveEngineId(): String? = currentEngine?.engineId
 
     fun setTerminalMode(enabled: Boolean) {
-        val engine = currentEngine ?: engines.values.firstOrNull()
-        if (engine is com.tinydictation.android.transcription.engines.DeepgramEngine) {
+        val engine = currentEngine ?: deepgramEngine
+        if (engine is DeepgramEngine) {
             engine.terminalMode = enabled
             DebugLog.i("TranscriptionManager: Terminal mode ${if (enabled) "enabled" else "disabled"}")
         }
@@ -672,8 +610,8 @@ class TranscriptionManager(
 
     fun release() {
         stopListening()
-        engines.values.forEach { it.release() }
-        engines.clear()
+        deepgramEngine.release()
+        currentEngine = null
         audioFocusManager?.release()
     }
 }

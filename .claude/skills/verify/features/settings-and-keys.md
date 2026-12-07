@@ -8,12 +8,9 @@
   stores the Deepgram and Anthropic keys in encrypted preferences through
   `app/src/main/java/com/tinydictation/android/util/PreferenceManager.kt`
 - Transcription: `app/src/main/java/com/tinydictation/android/settings/TranscriptionSettingsActivity.kt`
-  picks the engine, model, language and fallback
+  picks the provider, model and language
 - Audio: `app/src/main/java/com/tinydictation/android/settings/AudioSettingsActivity.kt`
   covers mic choice, pause media and the silence auto-stop window
-- Offline models: `app/src/main/java/com/tinydictation/android/settings/OfflineModelsActivity.kt`
-  downloads Vosk and Whisper models through
-  `app/src/main/java/com/tinydictation/android/transcription/models/ModelManager.kt`
 - Appearance: `app/src/main/java/com/tinydictation/android/settings/AppearanceSettingsActivity.kt`
   covers theme, number row, panel visibility and dictation bar buttons
 - Permissions: `app/src/main/java/com/tinydictation/android/settings/PermissionsActivity.kt`
@@ -56,6 +53,6 @@ build drive the rows by tapping instead.
   `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD`; a release build fails without them rather
   than shipping unsigned. CI decodes the `KEYSTORE_BASE64` secret into all four. `SIGNING.md`
   has the keystore script.
-- Offline model downloads are large. Test them on Wi-Fi and check the downloaded size in
-  Settings > Offline Models before claiming the engine works.
+- There is no offline engine. Without network the app shows a clean error, so test the
+  no-network path by turning Wi-Fi and mobile data off, not by expecting a fallback.
 - Exported debug logs contain no keys, but read one before pasting it into a ticket.

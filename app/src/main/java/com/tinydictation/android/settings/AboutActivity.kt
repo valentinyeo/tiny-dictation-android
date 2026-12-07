@@ -31,6 +31,9 @@ class AboutActivity : AppCompatActivity() {
 
     companion object {
         private val CHANGELOG = """
+            v1.45.0:
+            • Removed offline Vosk and Whisper models and unused libraries for smaller APK and better stability
+
             v1.44.1:
             • Every pull request now runs detekt and Android lint, so style and real bugs fail before merge
             • Releases are built and signed by a workflow that runs on master, version tags and manual dispatch

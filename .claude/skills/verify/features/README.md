@@ -11,7 +11,7 @@ These files assume the dictation keyboard is already the current IME.
 | `dictation.md` | MIC, VAD standby, streaming, PTT, mute, engine choice |
 | `qwerty-and-panels.md` | The 7-tab panel, QWERTY typing, snippets, clipboard, history |
 | `voice-commands-and-ai.md` | Voice commands, Improve, next-word prediction |
-| `settings-and-keys.md` | Settings screens, API keys, offline models, appearance, signing |
+| `settings-and-keys.md` | Settings screens, API keys, appearance, signing |
 
 Keep these maps honest. When a panel, tab or setting moves, edit the map in the same
 commit. `ship-ready-check` fails on any path in these files that no longer exists, which

@@ -14,7 +14,7 @@
   buffering, red streaming, grey muted.
 - Mute: a single tap on the MIC stops capture and must stop sending.
 - Silence auto-stop: after the configured window with no audio, dictation stops itself.
-- Engines: Deepgram cloud, Vosk offline, Sherpa-ONNX offline. Only Deepgram costs money.
+- Engines: Deepgram cloud only. It is the only engine and the only paid dependency.
 
 ## How to get to it (user POV)
 
