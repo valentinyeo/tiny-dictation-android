@@ -67,7 +67,10 @@ class TranscriptionSettingsActivity : AppCompatActivity() {
     }
 
     private fun setupProviderDropdown() {
-        val providers = listOf("Deepgram" to PreferenceManager.UNIFIED_DEEPGRAM)
+        val providers = listOf(
+            "Deepgram" to PreferenceManager.UNIFIED_DEEPGRAM,
+            "Cohere Transcribe 2" to PreferenceManager.UNIFIED_COHERE
+        )
         val displayNames = providers.map { it.first }
         val adapter = ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, displayNames)
         providerDropdown.setAdapter(adapter)
@@ -93,6 +96,10 @@ class TranscriptionSettingsActivity : AppCompatActivity() {
 
     private fun updateModelDropdown(provider: String) {
         val models = when (provider) {
+            PreferenceManager.UNIFIED_COHERE -> listOf(
+                "cohere-transcribe-2.0 (Best)" to PreferenceManager.COHERE_TRANSCRIBE_2,
+                "cohere-transcribe-2.0-nano (Fast)" to PreferenceManager.COHERE_TRANSCRIBE_2_NANO
+            )
             PreferenceManager.UNIFIED_DEEPGRAM -> listOf(
                 "nova-3 (Best)" to PreferenceManager.DEEPGRAM_NOVA_3,
                 "nova-2 (Default)" to PreferenceManager.DEEPGRAM_NOVA_2
@@ -106,13 +113,22 @@ class TranscriptionSettingsActivity : AppCompatActivity() {
         val adapter = ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, displayNames)
         modelDropdown.setAdapter(adapter)
 
-        val currentModel = preferenceManager.getDeepgramModel()
+        val isCohere = provider == PreferenceManager.UNIFIED_COHERE
+        val currentModel = if (isCohere) {
+            preferenceManager.getCohereModel()
+        } else {
+            preferenceManager.getDeepgramModel()
+        }
         val currentIndex = models.indexOfFirst { it.second == currentModel }
         modelDropdown.setText(displayNames[if (currentIndex >= 0) currentIndex else 0], false)
 
         modelDropdown.setOnItemClickListener { _, _, position, _ ->
             val selectedModel = models[position].second
-            preferenceManager.setDeepgramModel(selectedModel)
+            if (isCohere) {
+                preferenceManager.setCohereModel(selectedModel)
+            } else {
+                preferenceManager.setDeepgramModel(selectedModel)
+            }
             updateAutoDetectVisibility()
             DebugLog.i("Model changed to: $selectedModel")
         }

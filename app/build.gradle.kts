@@ -12,8 +12,8 @@ android {
         applicationId = "com.tinydictation.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 380
-        versionName = "1.45.0"
+        versionCode = 381
+        versionName = "1.46.0"
         buildConfigField(
             "String",
             "UPDATE_MANIFEST_URL",

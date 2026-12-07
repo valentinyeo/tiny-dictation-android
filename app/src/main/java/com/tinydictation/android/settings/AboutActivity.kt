@@ -31,6 +31,10 @@ class AboutActivity : AppCompatActivity() {
 
     companion object {
         private val CHANGELOG = """
+            v1.46.0:
+            • Dictate with Cohere Transcribe 2: choose it in Settings > Transcription and paste a Cohere key in API Keys
+            • Cohere Transcribe 2 comes in two models: transcribe-2.0 for accuracy and transcribe-2.0-nano for speed
+
             v1.45.0:
             • Removed offline Vosk and Whisper models and unused libraries for smaller APK and better stability
 

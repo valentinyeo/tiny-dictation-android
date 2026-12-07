@@ -14,7 +14,10 @@
   buffering, red streaming, grey muted.
 - Mute: a single tap on the MIC stops capture and must stop sending.
 - Silence auto-stop: after the configured window with no audio, dictation stops itself.
-- Engines: Deepgram cloud only. It is the only engine and the only paid dependency.
+- Engines: two cloud engines, picked in Settings > Transcription. Deepgram streams over a
+  WebSocket. Cohere Transcribe 2 buffers the utterance and uploads one WAV when the mic
+  stops, so its final line arrives after the stream closes.
+  `app/src/main/java/com/tinydictation/android/cohere/CohereEngine.kt`
 
 ## How to get to it (user POV)
 
@@ -44,6 +47,9 @@ or engine problem, not a keyboard problem.
 
 - A missing Deepgram key must produce the clear error from TRIA-15, not a fake connection
   failure. Check Settings > API Keys first.
+- A missing Cohere key must say the Cohere key is missing, not fail the upload silently. The
+  Cohere final line lands after the mic is already grey, so wait a moment before calling a
+  short utterance lost.
 - Streaming and standby look alike on screen when the phone is loud. Trust the logcat
   state line, not the mic color alone.
 - The phone mic wins over a headset unless the headphone-mic setting is on.

@@ -5,10 +5,10 @@
 - Settings home: `app/src/main/java/com/tinydictation/android/SettingsActivity.kt`, layout
   `app/src/main/res/layout/activity_settings_main.xml`
 - API keys: `app/src/main/java/com/tinydictation/android/settings/ApiKeysSettingsActivity.kt`
-  stores the Deepgram and Anthropic keys in encrypted preferences through
+  stores the Deepgram, Cohere and Anthropic keys in encrypted preferences through
   `app/src/main/java/com/tinydictation/android/util/PreferenceManager.kt`
 - Transcription: `app/src/main/java/com/tinydictation/android/settings/TranscriptionSettingsActivity.kt`
-  picks the provider, model and language
+  picks the provider (Deepgram or Cohere Transcribe 2), the model and the language
 - Audio: `app/src/main/java/com/tinydictation/android/settings/AudioSettingsActivity.kt`
   covers mic choice, pause media and the silence auto-stop window
 - Appearance: `app/src/main/java/com/tinydictation/android/settings/AppearanceSettingsActivity.kt`
@@ -23,8 +23,8 @@
 
 1. Open the Tiny Dictation app from the launcher. The settings home is the launcher screen.
 2. Tap a row to open that screen. Every row is a category, not a toggle.
-3. Enter the Deepgram and Anthropic keys on the API Keys screen, then leave and return to
-   confirm the field is filled.
+3. Enter the Deepgram, Cohere and Anthropic keys on the API Keys screen, then leave and
+   return to confirm each field is filled.
 4. On About, tap the version row to see the changelog and copy the debug log.
 5. On Permissions, enable the accessibility service, then allow restricted settings on
    Android 13 and later.
@@ -55,4 +55,6 @@ build drive the rows by tapping instead.
   has the keystore script.
 - There is no offline engine. Without network the app shows a clean error, so test the
   no-network path by turning Wi-Fi and mobile data off, not by expecting a fallback.
+- The Deepgram and Cohere keys are stored apart. Switching provider never clears the other
+  key, so check both fields before blaming the selected engine for a 401.
 - Exported debug logs contain no keys, but read one before pasting it into a ticket.

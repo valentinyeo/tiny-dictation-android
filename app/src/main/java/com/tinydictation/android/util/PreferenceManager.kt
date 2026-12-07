@@ -102,13 +102,19 @@ class PreferenceManager(context: Context) {
         const val DEEPGRAM_NOVA_3 = "nova-3"
         const val DEEPGRAM_NOVA_2 = "nova-2"
 
+        const val COHERE_TRANSCRIBE_2 = "cohere-transcribe-2.0"
+        const val COHERE_TRANSCRIBE_2_NANO = "cohere-transcribe-2.0-nano"
+
 
         private const val KEY_ANTHROPIC_API_KEY = "anthropic_api_key"
+        private const val KEY_COHERE_API_KEY = "cohere_api_key"
+        private const val KEY_COHERE_MODEL = "cohere_model"
         private const val KEY_DEEPGRAM_MODEL = "deepgram_model"
         private const val KEY_AUTO_DETECT_LANGUAGE = "auto_detect_language"
         private const val KEY_UNIFIED_PROVIDER = "unified_provider"
 
         const val UNIFIED_DEEPGRAM = "cloud:deepgram"
+        const val UNIFIED_COHERE = "cohere"
 
         private const val KEY_DEEPGRAM_NUMERALS = "deepgram_numerals"
         private const val KEY_DEEPGRAM_DICTATION = "deepgram_dictation"
@@ -354,6 +360,32 @@ class PreferenceManager(context: Context) {
     }
 
 
+    fun getCohereApiKey(): String? {
+        return prefs.getString(KEY_COHERE_API_KEY, null)
+    }
+
+    fun setCohereApiKey(key: String) {
+        prefs.edit().putString(KEY_COHERE_API_KEY, key).apply()
+    }
+
+    fun clearCohereApiKey() {
+        prefs.edit().remove(KEY_COHERE_API_KEY).apply()
+    }
+
+    fun hasCohereApiKey(): Boolean {
+        return !getCohereApiKey().isNullOrBlank()
+    }
+
+
+    fun getCohereModel(): String {
+        return prefs.getString(KEY_COHERE_MODEL, COHERE_TRANSCRIBE_2) ?: COHERE_TRANSCRIBE_2
+    }
+
+    fun setCohereModel(model: String) {
+        prefs.edit().putString(KEY_COHERE_MODEL, model).apply()
+    }
+
+
     fun getAutoDetectLanguage(): Boolean {
         return prefs.getBoolean(KEY_AUTO_DETECT_LANGUAGE, false)
     }
@@ -363,7 +395,9 @@ class PreferenceManager(context: Context) {
     }
 
     fun currentProviderSupportsAutoDetect(): Boolean {
-        return getUnifiedProvider() == UNIFIED_DEEPGRAM && getDeepgramModel() == DEEPGRAM_NOVA_3
+        val provider = getUnifiedProvider()
+        return provider == UNIFIED_COHERE ||
+            (provider == UNIFIED_DEEPGRAM && getDeepgramModel() == DEEPGRAM_NOVA_3)
     }
 
     fun currentProviderNeedsLanguageToggle(): Boolean {
@@ -379,6 +413,10 @@ class PreferenceManager(context: Context) {
         }
     }
 
+    fun isCohereSelected(): Boolean {
+        return getUnifiedProvider() == UNIFIED_COHERE
+    }
+
     fun setUnifiedProvider(provider: String) {
         prefs.edit().putString(KEY_UNIFIED_PROVIDER, provider).apply()
 
@@ -388,7 +426,8 @@ class PreferenceManager(context: Context) {
     }
 
     fun isCloudProvider(): Boolean {
-        return getUnifiedProvider().startsWith("cloud:")
+        val provider = getUnifiedProvider()
+        return provider == UNIFIED_COHERE || provider.startsWith("cloud:")
     }
 
 

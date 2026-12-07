@@ -3,11 +3,14 @@ package com.tinydictation.android.transcription
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.RequiresPermission
 import androidx.core.content.ContextCompat
 import com.tinydictation.android.audio.AudioRecorder
+import com.tinydictation.android.cohere.CohereEngine
 import com.tinydictation.android.transcription.engines.DeepgramEngine
 import com.tinydictation.android.util.AudioFocusManager
 import com.tinydictation.android.util.DebugLog
@@ -47,6 +50,7 @@ class TranscriptionManager(
     private val preferenceManager = context?.let { PreferenceManager(it) }
     private val audioFocusManager = context?.let { AudioFocusManager(it) }
     private val deepgramEngine = DeepgramEngine(apiKey)
+    private val cohereEngine = CohereEngine()
     private var currentEngine: TranscriptionEngine? = null
     private var scope: CoroutineScope? = null
     private var isListening = false
@@ -273,18 +277,7 @@ class TranscriptionManager(
         engine.clearAudioBuffer()
 
         engine.startSession(
-            onTranscript = { text, isFinal ->
-                currentScope.launch(Dispatchers.Main) {
-                    if (isListening) {
-                        val filteredText = TranscriptionFilter.filter(text)
-                        if (filteredText != null) {
-                            onTranscript(filteredText, isFinal)
-                        } else {
-                            DebugLog.d("TranscriptionManager: Filtered out noise:", "${text.take(50)}...")
-                        }
-                    }
-                }
-            },
+            onTranscript = { text, isFinal -> dispatchTranscript(engine, text, isFinal, currentScope) },
             onError = { error ->
                 currentScope.launch(Dispatchers.Main) {
                     if (isListening) {
@@ -466,16 +459,7 @@ class TranscriptionManager(
         engine.clearAudioBuffer()
 
         engine.startSession(
-            onTranscript = { text, isFinal ->
-                currentScope.launch(Dispatchers.Main) {
-                    if (isListening) {
-                        val filteredText = TranscriptionFilter.filter(text)
-                        if (filteredText != null) {
-                            onTranscript(filteredText, isFinal)
-                        }
-                    }
-                }
-            },
+            onTranscript = { text, isFinal -> dispatchTranscript(engine, text, isFinal, currentScope) },
             onError = { error ->
                 currentScope.launch(Dispatchers.Main) {
                     if (isListening) {
@@ -525,6 +509,7 @@ class TranscriptionManager(
         if (wasStreaming && !discard) {
             currentEngine?.endSession()
         } else {
+            if (discard) currentEngine?.clearAudioBuffer()
             currentEngine?.endSession()
             synchronized(audioBuffer) { audioBuffer.clear() }
         }
@@ -537,26 +522,73 @@ class TranscriptionManager(
         updateState(TranscriptionState.IDLE)
     }
 
+    private fun dispatchTranscript(
+        engine: TranscriptionEngine,
+        text: String,
+        isFinal: Boolean,
+        currentScope: CoroutineScope
+    ) {
+        if (isFinal && !isListening && engine.engineId == CohereEngine.ENGINE_ID) {
+            Handler(Looper.getMainLooper()).post { deliverTranscript(text, isFinal) }
+            return
+        }
+
+        currentScope.launch(Dispatchers.Main) {
+            if (isListening) deliverTranscript(text, isFinal)
+        }
+    }
+
+    private fun deliverTranscript(text: String, isFinal: Boolean) {
+        val filteredText = TranscriptionFilter.filter(text)
+        if (filteredText != null) {
+            onTranscript(filteredText, isFinal)
+        } else {
+            DebugLog.d("TranscriptionManager: Filtered out noise:", "${text.take(50)}...")
+        }
+    }
+
     private fun selectEngine(): TranscriptionEngine? {
         val ctx = context ?: return deepgramEngine
 
-        val preferenceManager = PreferenceManager(ctx)
-        val autoDetect = preferenceManager.getAutoDetectLanguage()
+        val prefs = PreferenceManager(ctx)
+        if (prefs.getUnifiedProvider() == PreferenceManager.UNIFIED_COHERE) {
+            return selectCohereEngine(prefs)
+        }
+
+        val autoDetect = prefs.getAutoDetectLanguage()
 
         if (apiKey.isBlank()) {
             Log.e(TAG, "Deepgram selected but no API key")
             return null
         }
-        deepgramEngine.setModel(preferenceManager.getDeepgramModel())
+        deepgramEngine.setModel(prefs.getDeepgramModel())
         if (autoDetect) deepgramEngine.setAutoDetectLanguage(true)
-        deepgramEngine.smartFormat = preferenceManager.getSmartFormat()
-        deepgramEngine.punctuate = preferenceManager.getAutoPunctuation()
-        deepgramEngine.keywords = preferenceManager.getDeepgramKeywords(currentLanguage)
-        deepgramEngine.replacements = preferenceManager.getDeepgramReplacements(currentLanguage)
-        deepgramEngine.numerals = preferenceManager.getDeepgramNumerals()
-        deepgramEngine.dictation = preferenceManager.getDeepgramDictation()
-        Log.i(TAG, "Using Deepgram engine with model ${preferenceManager.getDeepgramModel()}")
+        deepgramEngine.smartFormat = prefs.getSmartFormat()
+        deepgramEngine.punctuate = prefs.getAutoPunctuation()
+        deepgramEngine.keywords = prefs.getDeepgramKeywords(currentLanguage)
+        deepgramEngine.replacements = prefs.getDeepgramReplacements(currentLanguage)
+        deepgramEngine.numerals = prefs.getDeepgramNumerals()
+        deepgramEngine.dictation = prefs.getDeepgramDictation()
+        Log.i(TAG, "Using Deepgram engine with model ${prefs.getDeepgramModel()}")
         return deepgramEngine
+    }
+
+    private fun selectCohereEngine(prefs: PreferenceManager): TranscriptionEngine? {
+        val cohereKey = prefs.getCohereApiKey()
+        if (cohereKey.isNullOrBlank()) {
+            Log.e(TAG, "Cohere selected but no API key")
+            DebugLog.e("TranscriptionManager: Cohere selected without an API key")
+            return null
+        }
+
+        cohereEngine.configure(
+            key = cohereKey,
+            model = prefs.getCohereModel(),
+            language = currentLanguage,
+            detectLanguage = prefs.getAutoDetectLanguage()
+        )
+        Log.i(TAG, "Using Cohere engine with model ${prefs.getCohereModel()}")
+        return cohereEngine
     }
 
     private fun updateState(newState: TranscriptionState) {
@@ -611,6 +643,7 @@ class TranscriptionManager(
     fun release() {
         stopListening()
         deepgramEngine.release()
+        cohereEngine.release()
         currentEngine = null
         audioFocusManager?.release()
     }
