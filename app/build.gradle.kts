@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("io.gitlab.arturbosch.detekt")
 }
 
 android {
@@ -11,8 +12,8 @@ android {
         applicationId = "com.tinydictation.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 378
-        versionName = "1.44.0"
+        versionCode = 379
+        versionName = "1.44.1"
         buildConfigField(
             "String",
             "UPDATE_MANIFEST_URL",
@@ -98,6 +99,50 @@ android {
             it.useJUnitPlatform()
         }
     }
+
+    lint {
+        abortOnError = true
+        warningsAsErrors = false
+        disable += setOf(
+            "MissingTranslation",
+            "ExtraTranslation",
+            "IconDensities",
+            "IconMissingDensityFolder"
+        )
+    }
+}
+
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(files("$rootDir/config/detekt/detekt.yml"))
+    ignoreFailures = false
+}
+
+tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
+    jvmTarget = "17"
+    setSource(files("src/main/java", "src/test/java"))
+    reports {
+        html.required.set(true)
+        xml.required.set(true)
+        sarif.required.set(true)
+        txt.required.set(false)
+    }
+    exclude(
+        "**/service/**",
+        "**/transcription/**",
+        "**/audio/**",
+        "**/settings/**",
+        "**/history/**",
+        "**/ai/**",
+        "**/commands/**",
+        "**/snippet/**",
+        "**/util/**",
+        "**/vad/**",
+        "**/update/**",
+        "**/HistoryActivity.kt",
+        "**/SettingsActivity.kt",
+        "**/MainActivity.kt"
+    )
 }
 
 dependencyLocking {

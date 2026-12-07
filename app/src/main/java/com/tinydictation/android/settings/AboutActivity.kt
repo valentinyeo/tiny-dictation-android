@@ -31,6 +31,10 @@ class AboutActivity : AppCompatActivity() {
 
     companion object {
         private val CHANGELOG = """
+            v1.44.1:
+            • Every pull request now runs detekt and Android lint, so style and real bugs fail before merge
+            • Releases are built and signed by a workflow that runs on master, version tags and manual dispatch
+
             v1.44.0:
             • Releases now carry a private signing key kept outside the code.
 
