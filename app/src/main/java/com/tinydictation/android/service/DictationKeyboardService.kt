@@ -325,10 +325,10 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
             bar.scrollDictationBarToDefault()
 
             root.post {
-                var parent = root.parent
-                while (parent is View) {
-                    parent.setBackgroundColor(Color.BLACK)
-                    parent = parent.parent
+                var parentView = root.parent as? View
+                while (parentView != null) {
+                    parentView.setBackgroundColor(Color.BLACK)
+                    parentView = parentView.parent as? View
                 }
             }
             root
