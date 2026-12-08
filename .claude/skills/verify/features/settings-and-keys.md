@@ -15,7 +15,8 @@
 - Audio: `app/src/main/java/com/tinydictation/android/settings/AudioSettingsActivity.kt`
   covers mic choice, pause media and the silence auto-stop window
 - Appearance: `app/src/main/java/com/tinydictation/android/settings/AppearanceSettingsActivity.kt`
-  covers theme, number row, panel visibility and dictation bar buttons
+  covers theme, number row, panel visibility and dictation bar buttons (refreshed through
+  `DictationKeyboardService.refreshTheme()` and `app/src/main/java/com/tinydictation/android/service/keyboard/DictationBarController.kt`)
 - Permissions: `app/src/main/java/com/tinydictation/android/settings/PermissionsActivity.kt`
 - About: `app/src/main/java/com/tinydictation/android/settings/AboutActivity.kt` shows the
   version, the changelog and the exportable debug log
@@ -50,7 +51,8 @@ build drive the rows by tapping instead.
 
 - Keys live in encrypted shared preferences. A restore onto a new phone without the app
   data loses them, which shows up as a clean "no key" error, not a crash.
-- Version and changelog come from `app/build.gradle.kts` and the About screen, which reads
+- Version and changelog come from `app/build.gradle.kts` (which also enforces the detekt CI
+  fence on `service/keyboard/**`) and the About screen, which reads
   `app/src/main/assets/changelog.txt` at runtime. Bump both, and prepend a changelog entry,
   in the same commit as a user-visible change.
 - Release signing needs `RELEASE_KEYSTORE_FILE`, `RELEASE_KEYSTORE_PASSWORD`,
