@@ -2,6 +2,13 @@
 
 All notable changes to Tiny Dictation will be documented in this file.
 
+## [1.49.0]
+
+- Split `DictationKeyboardService` into detekt-fenced controllers under `service/keyboard/` for the dictation bar, QWERTY keys, popups, panels, list tabs, and AI assist
+- Cached QWERTY key views on inflation and unified letter-commit and popup paths
+- Fixed "Yesterday" timestamp formatting across month and year boundaries (`KeyboardTimestampFormatter`) with unit tests
+- Coordinated prediction strip ownership through `PredictionStripOwner` and attached the New Snippet dialog safely without requiring overlay permission
+
 ## [1.48.0]
 
 - Keyboard opens faster: the dictionary loads in the background and only in the active language

@@ -21,17 +21,21 @@ class DebugLogTypedTextExportTest {
             "DictationKeyboardService: A key popup selected",
             "DictationKeyboardService: Punctuation popup selected"
         )
-        val sourcePath = "src/main/java/com/tinydictation/android/service/DictationKeyboardService.kt"
-        val source = listOf(File(sourcePath), File("app/$sourcePath"))
-            .first { it.isFile }
-            .readLines()
+        val serviceDirPath = "src/main/java/com/tinydictation/android/service"
+        val serviceDir = listOf(File(serviceDirPath), File("app/$serviceDirPath"))
+            .first { it.isDirectory }
+        val source = serviceDir.walkTopDown()
+            .filter { it.isFile && it.extension == "kt" }
+            .sortedBy { it.path }
+            .flatMap { it.readLines().asSequence() }
+            .toList()
         val logCalls = source.map { it.trim() }.filter { line ->
             listOf("Claude command", "A key popup selected", "Punctuation popup selected").any {
                 line.startsWith("DebugLog.d(\"DictationKeyboardService: $it")
             }
         }
 
-        assertEquals(messages.map { "DebugLog.d(\"$it\")" }, logCalls)
+        assertEquals(messages.map { "DebugLog.d(\"$it\")" }.sorted(), logCalls.sorted())
         logCalls.zip(markers).forEach { (call, marker) ->
             val message = call.removePrefix("DebugLog.d(\"").removeSuffix("\")")
             DebugLog.d(message, marker)
