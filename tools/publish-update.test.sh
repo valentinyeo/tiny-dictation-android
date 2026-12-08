@@ -21,16 +21,14 @@ publisher = source / "tools/publish-update.sh"
 (repo / "tools/publish-update.sh").write_text(publisher.read_text().replace(
     "https://pub-bc49d639ec0a4a4382ac076d5e94916c.r2.dev/android-latest",
     "https://updates.example.invalid/android-latest"))
-about = repo / "app/src/main/java/example/settings/AboutActivity.kt"
-about.parent.mkdir(parents=True)
-about.write_text('''private val CHANGELOG = """
-    v1.2.3:
-    • Kotlin fallback with "quotes"
-    • Second fallback bullet
+asset = repo / "app/src/main/assets/changelog.txt"
+asset.parent.mkdir(parents=True)
+asset.write_text('''v1.2.3:
+• Asset fallback with "quotes"
+• Second fallback bullet
 
-    v1.2.2:
-    • Not this older entry
-""".trimIndent()
+v1.2.2:
+• Not this older entry
 ''', encoding="utf-8")
 apk = work / "fixture with spaces.apk"
 apk.write_bytes(b"Synthetic APK bytes; metadata and signatures are supplied by isolated shims.\x00\xff")
@@ -217,8 +215,8 @@ assert manifest == {
 assert (state / "output with spaces" / apk_name).read_bytes() == apk.read_bytes()
 assert [call["command"] for call in calls] == ["apksigner", "aapt2", "date", "curl"]
 
-state, _ = run("kotlin-fallback", md="# Changelog\n## [1.2.2]\n- Wrong version\n")
-assert manifest_at(state)["notes"] == '• Kotlin fallback with "quotes"\n• Second fallback bullet'
+state, _ = run("asset-fallback", md="# Changelog\n## [1.2.2]\n- Wrong version\n")
+assert manifest_at(state)["notes"] == '• Asset fallback with "quotes"\n• Second fallback bullet'
 state, _ = run("newest-matching-entry", md=markdown + "\n## [1.2.3]\n- Older duplicate\n")
 assert manifest_at(state)["notes"] == manifest["notes"]
 

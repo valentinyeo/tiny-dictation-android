@@ -3,6 +3,7 @@ package com.tinydictation.android.snippet
 import android.content.Context
 import android.content.SharedPreferences
 import com.google.gson.Gson
+import com.google.gson.JsonSyntaxException
 import com.google.gson.reflect.TypeToken
 import com.tinydictation.android.util.DebugLog
 
@@ -25,61 +26,91 @@ class SnippetManager private constructor(context: Context) {
 
     private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val gson = Gson()
+    private val snippetListType = object : TypeToken<List<String>>() {}.type
+    private val lock = Any()
 
-    fun getAll(): List<String> {
-        val json = prefs.getString(KEY_SNIPPETS, null) ?: return emptyList()
-        return try {
-            val type = object : TypeToken<List<String>>() {}.type
-            val snippets: List<String> = gson.fromJson(json, type)
-            snippets.sortedBy { it.lowercase() }
-        } catch (e: Exception) {
-            DebugLog.e("SnippetManager: Failed to load snippets: ${e.message}")
-            emptyList()
-        }
-    }
+    @Volatile
+    private var cache: List<String> = emptyList()
+
+    @Volatile
+    private var loaded = false
+
+    fun getAll(): List<String> = snippetCache()
 
     fun add(text: String): Boolean {
-        if (text.isBlank()) return false
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return false
 
-        val snippets = getAll().toMutableList()
+        val snippets = snippetCache()
+        val duplicate = snippets.any { it.equals(trimmed, ignoreCase = true) }
+        val full = snippets.size >= MAX_SNIPPETS
 
-        if (snippets.any { it.equals(text, ignoreCase = true) }) {
-            DebugLog.d("SnippetManager: Snippet already exists")
-            return false
+        return when {
+            duplicate -> {
+                DebugLog.d("SnippetManager: Snippet already exists")
+                false
+            }
+            full -> {
+                DebugLog.w("SnippetManager: Max snippets reached ($MAX_SNIPPETS)")
+                false
+            }
+            else -> {
+                persist(snippets + trimmed)
+                DebugLog.i("SnippetManager: Added snippet (${snippets.size + 1} total)")
+                true
+            }
         }
-
-        if (snippets.size >= MAX_SNIPPETS) {
-            DebugLog.w("SnippetManager: Max snippets reached ($MAX_SNIPPETS)")
-            return false
-        }
-
-        snippets.add(text)
-        save(snippets)
-        DebugLog.i("SnippetManager: Added snippet (${snippets.size} total)")
-        return true
     }
 
     fun delete(text: String): Boolean {
-        val snippets = getAll().toMutableList()
-        val removed = snippets.removeIf { it == text }
-        if (removed) {
-            save(snippets)
-            DebugLog.i("SnippetManager: Deleted snippet (${snippets.size} remaining)")
-        }
+        val snippets = snippetCache()
+        val updated = snippets.filterNot { it == text }
+        val removed = updated.size != snippets.size
+        if (removed) persist(updated)
         return removed
     }
 
-    fun exists(text: String): Boolean {
-        return getAll().any { it.equals(text, ignoreCase = true) }
-    }
+    fun exists(text: String): Boolean = snippetCache().any { it.equals(text.trim(), ignoreCase = true) }
 
     fun clearAll() {
-        prefs.edit().remove(KEY_SNIPPETS).apply()
+        synchronized(lock) {
+            cache = emptyList()
+            loaded = true
+            prefs.edit().remove(KEY_SNIPPETS).apply()
+        }
         DebugLog.i("SnippetManager: All snippets cleared")
     }
 
-    private fun save(snippets: List<String>) {
-        val json = gson.toJson(snippets)
-        prefs.edit().putString(KEY_SNIPPETS, json).apply()
+    private fun snippetCache(): List<String> {
+        synchronized(lock) {
+            if (!loaded) {
+                cache = readFromPrefs()
+                loaded = true
+            }
+        }
+        return cache
+    }
+
+    private fun persist(snippets: List<String>) {
+        val sorted = snippets.sortedBy { it.lowercase() }
+        synchronized(lock) {
+            cache = sorted
+            loaded = true
+            prefs.edit().putString(KEY_SNIPPETS, gson.toJson(sorted)).apply()
+        }
+    }
+
+    private fun readFromPrefs(): List<String> {
+        val json = prefs.getString(KEY_SNIPPETS, null) ?: return emptyList()
+        return try {
+            (gson.fromJson<List<String>>(json, snippetListType) ?: emptyList())
+                .sortedBy { it.lowercase() }
+        } catch (e: JsonSyntaxException) {
+            DebugLog.e("SnippetManager: Failed to load snippets: ${e.message}")
+            emptyList()
+        } catch (e: IllegalStateException) {
+            DebugLog.e("SnippetManager: Failed to read snippets: ${e.message}")
+            emptyList()
+        }
     }
 }

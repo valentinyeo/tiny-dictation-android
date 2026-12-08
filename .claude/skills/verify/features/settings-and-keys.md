@@ -50,7 +50,8 @@ build drive the rows by tapping instead.
 
 - Keys live in encrypted shared preferences. A restore onto a new phone without the app
   data loses them, which shows up as a clean "no key" error, not a crash.
-- Version and changelog come from `app/build.gradle.kts` and the About screen. Bump both
+- Version and changelog come from `app/build.gradle.kts` and the About screen, which reads
+  `app/src/main/assets/changelog.txt` at runtime. Bump both, and prepend a changelog entry,
   in the same commit as a user-visible change.
 - Release signing needs `RELEASE_KEYSTORE_FILE`, `RELEASE_KEYSTORE_PASSWORD`,
   `RELEASE_KEY_ALIAS` and `RELEASE_KEY_PASSWORD`; a release build fails without them rather
