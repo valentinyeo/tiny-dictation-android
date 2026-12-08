@@ -43,8 +43,10 @@ class PanelsController(
 
     private val emojiPanelStub: ViewStub? = rootView.findViewById(R.id.emojiPanelStub)
     private val keyboardTabbedPanel: View? = rootView.findViewById(R.id.keyboardTabbedPanel)
-    private val qwertyPanel: View? = keyboardTabbedPanel?.findViewById(R.id.qwertyPanel)
-    private val cursorNumpadPanel: View? = keyboardTabbedPanel?.findViewById(R.id.cursorNumpadPanel)
+    private val panelViews: MutableMap<PanelTab, View?> = mutableMapOf(
+        PanelTab.ABC to keyboardTabbedPanel?.findViewById(R.id.qwertyPanel),
+        PanelTab.NUMPAD to keyboardTabbedPanel?.findViewById(R.id.cursorNumpadPanel)
+    )
 
     private val tabViews: Map<PanelTab, TextView?> = mapOf(
         PanelTab.ABC to keyboardTabbedPanel?.findViewById(R.id.tabABC),
@@ -56,12 +58,55 @@ class PanelsController(
         PanelTab.HISTORY to keyboardTabbedPanel?.findViewById(R.id.tabHistory)
     )
 
+    private val panelInflaters: Map<PanelTab, () -> View?> = mapOf(
+        PanelTab.AGENT to {
+            val panel = keyboardTabbedPanel?.findViewById<ViewStub>(R.id.claudePanelStub)?.inflate()
+            val content = (panel as? ScrollView)?.getChildAt(0) as? ViewGroup
+            if (content != null) commandPanels.setupClaudePanel(content)
+            DebugLog.i("DictationKeyboardService: Claude panel inflated")
+            panel
+        },
+        PanelTab.SHELL to {
+            val panel = keyboardTabbedPanel?.findViewById<ViewStub>(R.id.shellPanelStub)?.inflate()
+            if (panel != null) {
+                commandPanels.setupShellPanel(panel)
+                DebugLog.i("DictationKeyboardService: Shell panel inflated")
+            }
+            panel
+        },
+        PanelTab.SNIPPETS to {
+            val stub = keyboardTabbedPanel?.findViewById<ViewStub>(R.id.snippetsPanelStub)
+            val themed = ContextThemeWrapper(context, R.style.Theme_TinyDictation)
+            stub?.layoutInflater = LayoutInflater.from(themed)
+            val panel = stub?.inflate()
+            if (panel != null) {
+                listTabs.setupSnippetsPanel(panel)
+                DebugLog.i("DictationKeyboardService: Snippets panel inflated")
+            }
+            panel
+        },
+        PanelTab.CLIPBOARD to {
+            val panel = keyboardTabbedPanel?.findViewById<ViewStub>(R.id.clipboardPanelStub)?.inflate()
+            if (panel != null) {
+                listTabs.setupClipboardPanel(panel)
+                DebugLog.i("DictationKeyboardService: Clipboard panel inflated")
+            }
+            panel
+        },
+        PanelTab.HISTORY to {
+            val panel = keyboardTabbedPanel?.findViewById<ViewStub>(R.id.historyPanelStub)?.inflate()
+            if (panel != null) {
+                listTabs.setupHistoryPanel(panel)
+                DebugLog.i("DictationKeyboardService: History tab panel inflated")
+            }
+            panel
+        }
+    )
+
     private var emojiPanel: View? = null
-    private var claudePanel: View? = null
-    private var shellPanel: View? = null
-    private var snippetsPanel: View? = null
-    private var clipboardPanel: View? = null
-    private var historyPanel: View? = null
+    private var swipeDownY = 0f
+    private var swipeDownX = 0f
+    private var swipeHandled = false
 
     var isEmojiPanelVisible: Boolean = false
         private set
@@ -71,7 +116,7 @@ class PanelsController(
         private set
 
     fun setup(onSwipeDismiss: () -> Unit) {
-        commandPanels.setupCursorNumpad(cursorNumpadPanel)
+        commandPanels.setupCursorNumpad(panelViews[PanelTab.NUMPAD])
         setupTabBar()
         setupSwipeOverlay(onSwipeDismiss)
         updateTabContent()
@@ -122,7 +167,7 @@ class PanelsController(
     }
 
     fun applyTheme(colors: KeyboardThemeColors, rippleFactory: (Int) -> Drawable) {
-        commandPanels.applyNumpadTheme(cursorNumpadPanel, colors, rippleFactory)
+        commandPanels.applyNumpadTheme(panelViews[PanelTab.NUMPAD], colors, rippleFactory)
     }
 
     fun onStartInputView(restarting: Boolean) {
@@ -134,7 +179,7 @@ class PanelsController(
 
     fun onClipboardHistoryChanged() {
         mainHandler.post {
-            if (clipboardPanel?.visibility == View.VISIBLE) {
+            if (panelViews[PanelTab.CLIPBOARD]?.visibility == View.VISIBLE) {
                 listTabs.refreshClipboard()
                 DebugLog.d("DictationKeyboardService: Clipboard panel refreshed (real-time update)")
             }
@@ -169,47 +214,45 @@ class PanelsController(
 
     private fun setupSwipeOverlay(onSwipeDismiss: () -> Unit) {
         val swipeOverlay = keyboardTabbedPanel?.findViewById<View>(R.id.swipeOverlay)
-        var overlayDownY = 0f
-        var overlayDownX = 0f
-        var swipeHandled = false
-
         swipeOverlay?.setOnTouchListener { _, event ->
-            val targetPanel = when (currentTab) {
-                PanelTab.ABC -> qwertyPanel
-                PanelTab.NUMPAD -> cursorNumpadPanel
-                PanelTab.AGENT -> claudePanel
-                PanelTab.SHELL -> shellPanel
-                PanelTab.SNIPPETS -> snippetsPanel
-                PanelTab.CLIPBOARD -> clipboardPanel
-                PanelTab.HISTORY -> historyPanel
-            }
-            when (event.action) {
-                MotionEvent.ACTION_DOWN -> {
-                    overlayDownY = event.rawY
-                    overlayDownX = event.rawX
-                    swipeHandled = false
-                    targetPanel?.dispatchTouchEvent(event)
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dy = event.rawY - overlayDownY
-                    val dx = abs(event.rawX - overlayDownX)
-                    if (!swipeHandled && dy > SWIPE_DISMISS_THRESHOLD_PX && dy > dx) {
-                        swipeHandled = true
-                        val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
-                        targetPanel?.dispatchTouchEvent(cancel)
-                        cancel.recycle()
-                        if (isKeyboardPanelVisible) onSwipeDismiss()
-                    } else if (!swipeHandled) {
-                        targetPanel?.dispatchTouchEvent(event)
-                    }
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (!swipeHandled) targetPanel?.dispatchTouchEvent(event)
-                }
-                else -> targetPanel?.dispatchTouchEvent(event)
-            }
+            handleSwipeTouch(event, onSwipeDismiss)
             true
         }
+    }
+
+    private fun handleSwipeTouch(event: MotionEvent, onSwipeDismiss: () -> Unit) {
+        val targetPanel = panelViews[currentTab]
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                swipeDownY = event.rawY
+                swipeDownX = event.rawX
+                swipeHandled = false
+                targetPanel?.dispatchTouchEvent(event)
+            }
+            MotionEvent.ACTION_MOVE -> handleSwipeMove(event, targetPanel, onSwipeDismiss)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> forwardSwipeEnd(event, targetPanel)
+            else -> targetPanel?.dispatchTouchEvent(event)
+        }
+    }
+
+    private fun handleSwipeMove(event: MotionEvent, targetPanel: View?, onSwipeDismiss: () -> Unit) {
+        if (swipeHandled) return
+        val dy = event.rawY - swipeDownY
+        val dx = abs(event.rawX - swipeDownX)
+        if (dy <= SWIPE_DISMISS_THRESHOLD_PX || dy <= dx) {
+            targetPanel?.dispatchTouchEvent(event)
+            return
+        }
+        swipeHandled = true
+        val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+        targetPanel?.dispatchTouchEvent(cancel)
+        cancel.recycle()
+        if (isKeyboardPanelVisible) onSwipeDismiss()
+    }
+
+    private fun forwardSwipeEnd(event: MotionEvent, targetPanel: View?) {
+        if (swipeHandled) return
+        targetPanel?.dispatchTouchEvent(event)
     }
 
     private fun inflateTabIfNeeded(tab: PanelTab) {
@@ -228,51 +271,13 @@ class PanelsController(
     }
 
     private fun inflateTabPanel(tab: PanelTab) {
-        when (tab) {
-            PanelTab.AGENT -> if (claudePanel == null) {
-                claudePanel = keyboardTabbedPanel?.findViewById<ViewStub>(R.id.claudePanelStub)?.inflate()
-                val content = (claudePanel as? ScrollView)?.getChildAt(0) as? ViewGroup
-                if (content != null) commandPanels.setupClaudePanel(content)
-                DebugLog.i("DictationKeyboardService: Claude panel inflated")
-            }
-            PanelTab.SHELL -> if (shellPanel == null) {
-                shellPanel = keyboardTabbedPanel?.findViewById<ViewStub>(R.id.shellPanelStub)?.inflate()
-                commandPanels.setupShellPanel(shellPanel)
-                DebugLog.i("DictationKeyboardService: Shell panel inflated")
-            }
-            PanelTab.SNIPPETS -> if (snippetsPanel == null) {
-                val stub = keyboardTabbedPanel?.findViewById<ViewStub>(R.id.snippetsPanelStub)
-                val themed = ContextThemeWrapper(context, R.style.Theme_TinyDictation)
-                stub?.layoutInflater = LayoutInflater.from(themed)
-                snippetsPanel = stub?.inflate()
-                snippetsPanel?.let { listTabs.setupSnippetsPanel(it) }
-                DebugLog.i("DictationKeyboardService: Snippets panel inflated")
-            }
-            PanelTab.CLIPBOARD -> if (clipboardPanel == null) {
-                clipboardPanel = keyboardTabbedPanel?.findViewById<ViewStub>(R.id.clipboardPanelStub)?.inflate()
-                clipboardPanel?.let { listTabs.setupClipboardPanel(it) }
-                DebugLog.i("DictationKeyboardService: Clipboard panel inflated")
-            }
-            PanelTab.HISTORY -> if (historyPanel == null) {
-                historyPanel = keyboardTabbedPanel?.findViewById<ViewStub>(R.id.historyPanelStub)?.inflate()
-                historyPanel?.let { listTabs.setupHistoryPanel(it) }
-                DebugLog.i("DictationKeyboardService: History tab panel inflated")
-            }
-            PanelTab.ABC, PanelTab.NUMPAD -> Unit
-        }
+        if (panelViews[tab] != null) return
+        val inflater = panelInflaters[tab] ?: return
+        panelViews[tab] = inflater()
     }
 
     private fun updateTabContent() {
-        val panels = mapOf(
-            PanelTab.ABC to qwertyPanel,
-            PanelTab.NUMPAD to cursorNumpadPanel,
-            PanelTab.AGENT to claudePanel,
-            PanelTab.SHELL to shellPanel,
-            PanelTab.SNIPPETS to snippetsPanel,
-            PanelTab.CLIPBOARD to clipboardPanel,
-            PanelTab.HISTORY to historyPanel
-        )
-        for ((tab, view) in panels) {
+        for ((tab, view) in panelViews) {
             view?.visibility = if (tab == currentTab) View.VISIBLE else View.GONE
         }
 

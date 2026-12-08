@@ -66,23 +66,25 @@ class MicGestureController(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 micView?.parent?.requestDisallowInterceptTouchEvent(false)
-                if (event.action == MotionEvent.ACTION_UP) {
-                    val now = System.currentTimeMillis()
-                    if (now - lastMicTapTime < DOUBLE_TAP_TIMEOUT_MS) {
-                        lastMicTapTime = 0L
-                        doubleTapRunnable?.let { handler.removeCallbacks(it) }
-                        DebugLog.i("DictationKeyboardService: Double-tap detected - entering PTT")
-                        callbacks.onEnterPttMode()
-                    } else {
-                        lastMicTapTime = now
-                        val runnable = Runnable { callbacks.onToggleMute() }.also { doubleTapRunnable = it }
-                        handler.postDelayed(runnable, DOUBLE_TAP_TIMEOUT_MS)
-                    }
-                }
+                if (event.action == MotionEvent.ACTION_UP) handleNormalActionUp()
                 true
             }
             else -> false
         }
+    }
+
+    private fun handleNormalActionUp() {
+        val now = System.currentTimeMillis()
+        if (now - lastMicTapTime >= DOUBLE_TAP_TIMEOUT_MS) {
+            lastMicTapTime = now
+            val runnable = Runnable { callbacks.onToggleMute() }.also { doubleTapRunnable = it }
+            handler.postDelayed(runnable, DOUBLE_TAP_TIMEOUT_MS)
+            return
+        }
+        lastMicTapTime = 0L
+        doubleTapRunnable?.let { handler.removeCallbacks(it) }
+        DebugLog.i("DictationKeyboardService: Double-tap detected - entering PTT")
+        callbacks.onEnterPttMode()
     }
 
     private fun handlePttTouch(micView: View?, event: MotionEvent): Boolean {

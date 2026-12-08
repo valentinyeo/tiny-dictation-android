@@ -127,6 +127,10 @@ class AiAssistController(
             autoFixRunner.clear()
             resetStripToNone()
         }
+        startNextWordRequest()
+    }
+
+    private fun startNextWordRequest() {
         if (!nextWordPredictor.isAvailable()) {
             DebugLog.d("NextWordPredictor: Not available (no API key)")
             return
@@ -136,35 +140,41 @@ class AiAssistController(
         val contextText = host.inputConnection()?.let { ic ->
             host.readEditorText { ic.getTextBeforeCursor(NEXT_WORD_CONTEXT_CHARS, 0)?.toString() }
         }
-        if (!contextText.isNullOrBlank()) {
-            stripOwner = PredictionStripOwner.AiNextWord
-            nextWordCandidates = emptyList()
-            prediction1?.text = ""
-            prediction2?.text = "···"
-            prediction3?.text = ""
+        if (contextText.isNullOrBlank()) return
 
-            val tail = contextText.takeLast(LOG_CONTEXT_TAIL_CHARS)
-            DebugLog.d("NextWordPredictor: Requesting prediction for:", "\"$tail\"")
+        showNextWordPending()
+        val tail = contextText.takeLast(LOG_CONTEXT_TAIL_CHARS)
+        DebugLog.d("NextWordPredictor: Requesting prediction for:", "\"$tail\"")
 
-            activeNextWordJob = serviceScope.launch {
-                val predictions = if (host.allowsCloudText()) nextWordPredictor.predict(contextText) else null
-                val stillActive = predictions != null &&
-                    host.allowsCloudText() &&
-                    stripOwner == PredictionStripOwner.AiNextWord
-                if (stillActive && predictions != null) {
-                    if (predictions.isNotEmpty()) {
-                        DebugLog.d("NextWordPredictor: Got predictions:", predictions.toString())
-                        nextWordCandidates = predictions
-                        prediction2?.text = predictions.getOrNull(0) ?: ""
-                        prediction1?.text = predictions.getOrNull(1) ?: ""
-                        prediction3?.text = predictions.getOrNull(SLOT_RIGHT) ?: ""
-                    } else {
-                        DebugLog.d("NextWordPredictor: No predictions returned")
-                        resetStripToNone()
-                    }
-                }
-            }
+        activeNextWordJob = serviceScope.launch {
+            applyNextWordPredictions(contextText)
         }
+    }
+
+    private fun showNextWordPending() {
+        stripOwner = PredictionStripOwner.AiNextWord
+        nextWordCandidates = emptyList()
+        prediction1?.text = ""
+        prediction2?.text = "···"
+        prediction3?.text = ""
+    }
+
+    private suspend fun applyNextWordPredictions(contextText: String) {
+        val cloudAllowed = host.allowsCloudText()
+        val predictions = if (cloudAllowed) nextWordPredictor.predict(contextText) else emptyList()
+        val stillActive = cloudAllowed && stripOwner == PredictionStripOwner.AiNextWord
+        if (!stillActive || predictions.isEmpty()) {
+            if (stillActive) {
+                DebugLog.d("NextWordPredictor: No predictions returned")
+                resetStripToNone()
+            }
+            return
+        }
+        DebugLog.d("NextWordPredictor: Got predictions:", predictions.toString())
+        nextWordCandidates = predictions
+        prediction2?.text = predictions.getOrNull(0) ?: ""
+        prediction1?.text = predictions.getOrNull(1) ?: ""
+        prediction3?.text = predictions.getOrNull(SLOT_RIGHT) ?: ""
     }
 
     fun requestAiCompletion() {
