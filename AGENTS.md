@@ -36,7 +36,8 @@ Under `app/src/main/java/com/tinydictation/android/`:
 
 | Package | Holds |
 |---------|-------|
-| `service` | `DictationKeyboardService` (the IME), accessibility service, autocorrect |
+| `service` | `DictationKeyboardService` (the IME), accessibility service, autocorrect, `EditorPrivacy` |
+| `service/keyboard` | detekt-fenced keyboard controllers (dictation bar, QWERTY keys/display, popups, panels, list tabs, AI assist, timestamp formatter) |
 | `transcription` | engine interface, manager, StreamGate, Deepgram client, wav encoder |
 | `transcription/engines` | Deepgram engine |
 | `audio`, `vad` | `AudioRecorder` (16kHz PCM16 mono, VOICE_RECOGNITION), RMS voice detector |

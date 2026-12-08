@@ -12,8 +12,8 @@ android {
         applicationId = "com.tinydictation.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 383
-        versionName = "1.48.0"
+        versionCode = 384
+        versionName = "1.49.0"
         buildConfigField(
             "String",
             "UPDATE_MANIFEST_URL",
@@ -127,7 +127,10 @@ tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
         txt.required.set(false)
     }
     exclude(
-        "**/service/**",
+        "**/service/DictationKeyboardService.kt",
+        "**/service/DictationAccessibilityService.kt",
+        "**/service/AutocorrectManager.kt",
+        "**/service/QwertyDisplayHelper.kt",
         "**/transcription/**",
         "**/audio/**",
         "**/settings/**",

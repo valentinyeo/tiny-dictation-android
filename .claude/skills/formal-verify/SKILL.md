@@ -24,7 +24,9 @@ searches for a way to break the invariants that have already burned this app.
   - `app/src/main/java/com/tinydictation/android/transcription/StreamGate.kt`:
     when the gate opens, sends, keepalives and closes.
   - `app/src/main/java/com/tinydictation/android/service/DictationKeyboardService.kt`:
-    PTT buffering and streaming, user stop, state the mic button paints.
+    PTT buffering and streaming, user stop, and `MicVisualState` mapping (gestures via
+    `service/keyboard/MicGestureController.kt`, painting via
+    `service/keyboard/DictationBarController.kt`).
 
 ## Invariants
 

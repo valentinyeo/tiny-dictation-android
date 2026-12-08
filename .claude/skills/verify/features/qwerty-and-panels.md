@@ -54,8 +54,9 @@ present and clickable before you start tapping blind.
   remaining height with `layout_weight="1"`, so any new row shrinks every key. Overlay the
   existing prediction strip instead.
 - Never let the MIC drift off center in the bar. `scrollDictationBarToDefault()` in
-  `app/src/main/java/com/tinydictation/android/service/DictationKeyboardService.kt`
-  centers it, and the scroll offset must stay centered after rotation.
+  `app/src/main/java/com/tinydictation/android/service/keyboard/DictationBarController.kt`
+  (invoked from `DictationKeyboardService.kt`) centers it, and the scroll offset must stay
+  centered after rotation.
 - Exact sizes, colors and spacings are listed in `KEYBOARD_CONFIG.md`. Update that file in
   the same commit as any visual change.
 - The 123 panel is cursor keys plus numpad, not a second QWERTY.

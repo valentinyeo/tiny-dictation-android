@@ -1,3 +1,10 @@
+v1.49.0:
+• Split the keyboard service into smaller controllers for the dictation bar, QWERTY keys, popups, panels, and AI assist
+• Faster typing and Shift updates by caching key views once on keyboard load
+• Fixed "Yest" timestamp labels across month and year boundaries in Clipboard and History tabs
+• Safer New Snippet dialog attachment when overlay permission is not granted
+• Coordinated prediction strip ownership so auto-fix, next-word, and completion clicks never conflict
+
 v1.48.0:
 • Keyboard opens faster: the dictionary loads in the background and only in your language
 • Typing is smoother: corrections and suggestions no longer rebuild lookup tables on every word
