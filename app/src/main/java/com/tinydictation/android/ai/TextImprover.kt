@@ -54,7 +54,7 @@ class TextImprover(private val context: Context) {
         }
     }
 
-    private fun runImprovement(apiKey: String, text: String): Result<String> {
+    private suspend fun runImprovement(apiKey: String, text: String): Result<String> {
         val startTime = System.currentTimeMillis()
         DebugLog.i("$TAG: Improving text (${text.length} chars)")
         return try {
