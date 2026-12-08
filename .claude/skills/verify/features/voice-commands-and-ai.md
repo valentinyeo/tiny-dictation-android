@@ -2,15 +2,19 @@
 
 ## Sub-features
 
-- Voice commands: spoken phrases that edit text instead of inserting it, handled by
-  `app/src/main/java/com/tinydictation/android/commands/VoiceCommandProcessor.kt` and
+- Voice commands: exact spoken phrases that edit text instead of inserting it, matched in
+  `core/src/main/kotlin/com/tinydictation/core/VoiceCommandMatcher.kt`, executed by
+  `app/src/main/java/com/tinydictation/android/commands/VoiceCommandProcessor.kt`, and
   configured in `app/src/main/java/com/tinydictation/android/settings/VoiceCommandsActivity.kt`
-- Text improvement: the Improve button sends the field text to Anthropic and replaces it,
-  through `app/src/main/java/com/tinydictation/android/ai/TextImprover.kt`
+- Text improvement: the Improve button sends up to 100,000 chars of field text to Anthropic
+  and replaces it only if the focused app and field have not changed mid-request, through
+  `app/src/main/java/com/tinydictation/android/ai/TextImprover.kt`
 - Next word prediction: three suggestions in the prediction strip, from
   `app/src/main/java/com/tinydictation/android/ai/NextWordPredictor.kt`
-- Transcript cleanup: filler and casing rules in
-  `app/src/main/java/com/tinydictation/android/util/TranscriptionFilter.kt`
+- Transcript cleanup: bracketed/parenthesized sound tags and 3+ repeated-word stutters
+  stripped in `core/src/main/kotlin/com/tinydictation/core/CloudTranscriptFilter.kt` via
+  `app/src/main/java/com/tinydictation/android/util/TranscriptionFilter.kt` (URLs and normal
+  spoken words are preserved)
 - Deepgram features that change the words themselves: keywords, find and replace,
   numerals, dictation punctuation, all set in
   `app/src/main/java/com/tinydictation/android/settings/DeepgramFeaturesSettingsActivity.kt`

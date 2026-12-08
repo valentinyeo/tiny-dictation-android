@@ -12,8 +12,8 @@ android {
         applicationId = "com.tinydictation.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 381
-        versionName = "1.46.0"
+        versionCode = 382
+        versionName = "1.47.0"
         buildConfigField(
             "String",
             "UPDATE_MANIFEST_URL",
@@ -148,6 +148,7 @@ dependencyLocking {
 }
 
 dependencies {
+    implementation(project(":core"))
     testImplementation("junit:junit:4.13.2")
 
     implementation("androidx.core:core-ktx:1.12.0")

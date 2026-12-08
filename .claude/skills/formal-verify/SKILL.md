@@ -14,8 +14,11 @@ searches for a way to break the invariants that have already burned this app.
 - `formal/MicDictationMachine.tla` is the model. Read it before you trust it.
 - `formal/MicDictationMachine.cfg` sets the constants and names the six invariants.
 - Sync commits: `9be2aaa` (v1.39.0) for the first model, re-synced at `fcff0a8`
-  (v1.44.0). The model describes the code at that commit.
+  (v1.44.0) and `d6ae68a` (v1.47.0). The model describes the code at that commit.
 - Modelled source, one variable family each:
+  - `core/src/main/kotlin/com/tinydictation/core/MicStateMachine.kt`:
+    pure-JVM reducer mirroring the TLA+ mic phases, socket generations, finalization and
+    standby timeout.
   - `app/src/main/java/com/tinydictation/android/transcription/TranscriptionManager.kt`:
     mic states, standby, finalization, mute, silence auto-stop.
   - `app/src/main/java/com/tinydictation/android/transcription/StreamGate.kt`:

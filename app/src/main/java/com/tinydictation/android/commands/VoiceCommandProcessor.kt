@@ -1,10 +1,13 @@
 package com.tinydictation.android.commands
 
-import android.view.KeyEvent
 import android.view.inputmethod.InputConnection
 import com.tinydictation.android.util.DebugLog
+import com.tinydictation.core.VoiceCommandAction
+import com.tinydictation.core.VoiceCommandMatcher
 
 object VoiceCommandProcessor {
+
+    private const val MAX_EDITOR_READ_CHARS = 100_000
 
     sealed class CommandResult {
         data class NotACommand(val text: String) : CommandResult()
@@ -13,103 +16,6 @@ object VoiceCommandProcessor {
 
         data class Failed(val reason: String) : CommandResult()
     }
-
-    private data class Command(
-        val phrases: List<String>,
-        val action: (InputConnection, () -> Unit) -> Boolean
-    )
-
-    private val commands = listOf(
-        Command(listOf("scratch that", "delete that", "clear that")) { ic, sendKeyEvents ->
-            selectAllAndDelete(ic, sendKeyEvents)
-        },
-        Command(listOf("undo that", "delete last word", "scratch word")) { ic, _ ->
-            deleteLastWord(ic)
-        },
-        Command(listOf("delete", "backspace")) { ic, _ ->
-            ic.deleteSurroundingText(1, 0)
-            true
-        },
-
-        Command(listOf("tab", "insert tab")) { ic, _ ->
-            ic.commitText("\t", 1)
-            true
-        },
-        Command(listOf("space", "insert space")) { ic, _ ->
-            ic.commitText(" ", 1)
-            true
-        },
-
-        Command(listOf("semicolon", "semi colon")) { ic, _ ->
-            ic.commitText(";", 1)
-            true
-        },
-        Command(listOf("hyphen", "dash")) { ic, _ ->
-            ic.commitText("-", 1)
-            true
-        },
-        Command(listOf("underscore")) { ic, _ ->
-            ic.commitText("_", 1)
-            true
-        },
-        Command(listOf("at sign", "at symbol")) { ic, _ ->
-            ic.commitText("@", 1)
-            true
-        },
-        Command(listOf("hashtag", "hash", "pound sign")) { ic, _ ->
-            ic.commitText("#", 1)
-            true
-        },
-        Command(listOf("ampersand", "and sign")) { ic, _ ->
-            ic.commitText("&", 1)
-            true
-        },
-        Command(listOf("asterisk", "star")) { ic, _ ->
-            ic.commitText("*", 1)
-            true
-        },
-
-        Command(listOf("open quote", "open quotes", "begin quote")) { ic, _ ->
-            ic.commitText("\"", 1)
-            true
-        },
-        Command(listOf("close quote", "close quotes", "end quote")) { ic, _ ->
-            ic.commitText("\"", 1)
-            true
-        },
-        Command(listOf("single quote", "apostrophe")) { ic, _ ->
-            ic.commitText("'", 1)
-            true
-        },
-        Command(listOf("open paren", "open parenthesis", "left paren")) { ic, _ ->
-            ic.commitText("(", 1)
-            true
-        },
-        Command(listOf("close paren", "close parenthesis", "right paren")) { ic, _ ->
-            ic.commitText(")", 1)
-            true
-        },
-        Command(listOf("open bracket", "left bracket")) { ic, _ ->
-            ic.commitText("[", 1)
-            true
-        },
-        Command(listOf("close bracket", "right bracket")) { ic, _ ->
-            ic.commitText("]", 1)
-            true
-        },
-        Command(listOf("open brace", "left brace", "open curly")) { ic, _ ->
-            ic.commitText("{", 1)
-            true
-        },
-        Command(listOf("close brace", "right brace", "close curly")) { ic, _ ->
-            ic.commitText("}", 1)
-            true
-        },
-
-        Command(listOf("select all", "select everything")) { ic, _ ->
-            selectAll(ic)
-        }
-    )
 
     fun process(
         text: String,
@@ -120,28 +26,34 @@ object VoiceCommandProcessor {
             return CommandResult.Failed("No input connection")
         }
 
-        val normalizedText = text.trim().lowercase().trimEnd('.', ',', '!', '?', ';', ':')
+        val action = VoiceCommandMatcher.match(text) ?: return CommandResult.NotACommand(text)
+        DebugLog.i("VoiceCommandProcessor: Executing command for", "'${text.trim()}'")
 
-        for (command in commands) {
-            if (command.phrases.any { normalizedText == it || normalizedText.endsWith(" $it") }) {
-                DebugLog.i("VoiceCommandProcessor: Executing command for", "'$normalizedText'")
-
-                val success = command.action(inputConnection) {
-                    sendKeyEvents(KeyEvent.KEYCODE_A)
-                }
-
-                return if (success) {
-                    CommandResult.Executed
-                } else {
-                    CommandResult.Failed("Command execution failed")
-                }
-            }
+        val success = executeAction(action, inputConnection)
+        return if (success) {
+            CommandResult.Executed
+        } else {
+            CommandResult.Failed("Command execution failed")
         }
-
-        return CommandResult.NotACommand(text)
     }
 
-    private fun selectAllAndDelete(ic: InputConnection, sendCtrlA: () -> Unit): Boolean {
+    private fun executeAction(action: VoiceCommandAction, ic: InputConnection): Boolean {
+        return when (action) {
+            VoiceCommandAction.ClearAll -> selectAllAndDelete(ic)
+            VoiceCommandAction.DeleteLastWord -> deleteLastWord(ic)
+            VoiceCommandAction.Backspace -> {
+                ic.deleteSurroundingText(1, 0)
+                true
+            }
+            is VoiceCommandAction.InsertText -> {
+                ic.commitText(action.text, 1)
+                true
+            }
+            VoiceCommandAction.SelectAll -> selectAll(ic)
+        }
+    }
+
+    private fun selectAllAndDelete(ic: InputConnection): Boolean {
         ic.performContextMenuAction(android.R.id.selectAll)
         ic.commitText("", 1)
         DebugLog.i("VoiceCommandProcessor: Select all + delete via context menu action")
@@ -172,8 +84,8 @@ object VoiceCommandProcessor {
     }
 
     private fun selectAll(ic: InputConnection): Boolean {
-        val before = ic.getTextBeforeCursor(Int.MAX_VALUE, 0) ?: ""
-        val after = ic.getTextAfterCursor(Int.MAX_VALUE, 0) ?: ""
+        val before = ic.getTextBeforeCursor(MAX_EDITOR_READ_CHARS, 0) ?: ""
+        val after = ic.getTextAfterCursor(MAX_EDITOR_READ_CHARS, 0) ?: ""
         val totalLength = before.length + after.length
         ic.setSelection(0, totalLength)
         DebugLog.i("VoiceCommandProcessor: Selected all ($totalLength chars)")

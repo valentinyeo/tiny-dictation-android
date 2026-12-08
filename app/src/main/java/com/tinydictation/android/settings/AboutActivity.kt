@@ -31,6 +31,11 @@ class AboutActivity : AppCompatActivity() {
 
     companion object {
         private val CHANGELOG = """
+            v1.47.0:
+            • Extracted pure Kotlin core module for mic state machine, panel tabs, transcript filtering and voice command matching
+            • Fixed startup crashes from corrupted encrypted preferences and disabled Auto Backup for encrypted keys
+            • Fixed silence auto-stop timer, wedged mic state on start failure, dropped final transcripts, History tab routing and backspace autocorrect reset
+
             v1.46.0:
             • Dictate with Cohere Transcribe 2: choose it in Settings > Transcription and paste a Cohere key in API Keys
             • Cohere Transcribe 2 comes in two models: transcribe-2.0 for accuracy and transcribe-2.0-nano for speed

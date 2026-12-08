@@ -63,7 +63,7 @@ jobs:
             printf 'RELEASE_KEY_PASSWORD=%s\n' "$KEY_PASSWORD"
           } >> "$GITHUB_ENV"
 
-      - run: ./gradlew detekt testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon -Dorg.gradle.jvmargs="-Xmx1024m -XX:MaxMetaspaceSize=1g"
+      - run: ./gradlew :core:detekt :core:test detekt testDebugUnitTest lintDebug assembleDebug assembleRelease --no-daemon -Dorg.gradle.jvmargs="-Xmx1024m -XX:MaxMetaspaceSize=1g"
       - name: Remove signing credentials
         if: always()
         run: |
@@ -90,6 +90,8 @@ jobs:
         with:
           name: test-reports
           path: |
+            core/build/reports
+            core/build/test-results
             app/build/reports
             app/build/test-results
 

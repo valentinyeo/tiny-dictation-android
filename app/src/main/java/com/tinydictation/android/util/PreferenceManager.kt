@@ -2,22 +2,38 @@ package com.tinydictation.android.util
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.tinydictation.android.transcription.DeepgramUsage
 import com.tinydictation.android.transcription.StreamedUsage
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.security.GeneralSecurityException
+import java.security.KeyStore
 import java.time.LocalDate
+import java.util.concurrent.ConcurrentHashMap
 
 class PreferenceManager(context: Context) {
 
     companion object {
+        private const val TAG = "TinyDictation"
         private val deepgramUsageLock = Any()
+        private val prefsInitLock = Any()
+
+        @Volatile
+        private var cachedPlainPrefs: SharedPreferences? = null
+
+        @Volatile
+        private var cachedSecurePrefs: SharedPreferences? = null
+
         private const val STREAMED_BYTES_PREFIX = "deepgram_streamed_bytes_"
         private const val STREAMED_REQUESTS_PREFIX = "deepgram_streamed_requests_"
 
-        private const val PREFS_FILE_NAME = "tiny_dictation_secure_prefs"
+        private const val PLAIN_PREFS_FILE_NAME = "tiny_dictation_prefs"
+        private const val SECURE_PREFS_FILE_NAME = "tiny_dictation_secure_prefs"
+        private const val PREF_MIGRATED_PLAIN = "plain_prefs_migrated"
 
         private const val KEY_API_KEY = "deepgram_api_key"
         private const val KEY_VAD_SENSITIVITY = "vad_sensitivity"
@@ -118,35 +134,159 @@ class PreferenceManager(context: Context) {
 
         private const val KEY_DEEPGRAM_NUMERALS = "deepgram_numerals"
         private const val KEY_DEEPGRAM_DICTATION = "deepgram_dictation"
+
+        private val SECRET_KEYS = setOf(
+            KEY_API_KEY,
+            KEY_ANTHROPIC_API_KEY,
+            KEY_COHERE_API_KEY
+        )
+
+        private fun getOrCreatePrefs(context: Context): Pair<SharedPreferences, SharedPreferences> {
+            val existingPlain = cachedPlainPrefs
+            val existingSecure = cachedSecurePrefs
+            if (existingPlain != null && existingSecure != null) {
+                return existingPlain to existingSecure
+            }
+            return synchronized(prefsInitLock) {
+                val plain = cachedPlainPrefs ?: context.applicationContext.getSharedPreferences(
+                    PLAIN_PREFS_FILE_NAME,
+                    Context.MODE_PRIVATE
+                ).also { cachedPlainPrefs = it }
+                val secure = cachedSecurePrefs ?: createSecurePrefs(context.applicationContext).also {
+                    cachedSecurePrefs = it
+                }
+                migrateNonSensitivePrefsIfNeeded(plain, secure)
+                plain to secure
+            }
+        }
+
+        private fun createSecurePrefs(appContext: Context): SharedPreferences {
+            return try {
+                openEncryptedPrefs(appContext)
+            } catch (e: GeneralSecurityException) {
+                Log.e(TAG, "EncryptedSharedPreferences corrupted, clearing and recreating", e)
+                DebugLog.e("PreferenceManager: Secure prefs corrupted (${e.javaClass.simpleName}), recreating")
+                recoverEncryptedPrefs(appContext)
+            } catch (e: SecurityException) {
+                Log.e(TAG, "EncryptedSharedPreferences security error, clearing and recreating", e)
+                DebugLog.e("PreferenceManager: Secure prefs security error (${e.javaClass.simpleName}), recreating")
+                recoverEncryptedPrefs(appContext)
+            } catch (e: IOException) {
+                Log.e(TAG, "EncryptedSharedPreferences IO error, clearing and recreating", e)
+                DebugLog.e("PreferenceManager: Secure prefs IO error (${e.javaClass.simpleName}), recreating")
+                recoverEncryptedPrefs(appContext)
+            }
+        }
+
+        private fun openEncryptedPrefs(appContext: Context): SharedPreferences {
+            val masterKey = MasterKey.Builder(appContext)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+
+            return EncryptedSharedPreferences.create(
+                appContext,
+                SECURE_PREFS_FILE_NAME,
+                masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        }
+
+        private fun recoverEncryptedPrefs(appContext: Context): SharedPreferences {
+            appContext.deleteSharedPreferences(SECURE_PREFS_FILE_NAME)
+            try {
+                val keyStore = KeyStore.getInstance("AndroidKeyStore")
+                keyStore.load(null)
+                if (keyStore.containsAlias(MasterKey.DEFAULT_MASTER_KEY_ALIAS)) {
+                    keyStore.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
+                }
+            } catch (e: GeneralSecurityException) {
+                Log.w(TAG, "Failed to clear master key alias during recovery", e)
+            } catch (e: IOException) {
+                Log.w(TAG, "IO error clearing master key alias during recovery", e)
+            }
+            return try {
+                openEncryptedPrefs(appContext)
+            } catch (e: GeneralSecurityException) {
+                Log.e(TAG, "Secure prefs recreation failed; using in-memory fallback", e)
+                DebugLog.e("PreferenceManager: Secure prefs fallback active (${e.javaClass.simpleName})")
+                InMemorySharedPreferences()
+            } catch (e: SecurityException) {
+                Log.e(TAG, "Secure prefs recreation security failed; using in-memory fallback", e)
+                DebugLog.e("PreferenceManager: Secure prefs fallback active (${e.javaClass.simpleName})")
+                InMemorySharedPreferences()
+            } catch (e: IOException) {
+                Log.e(TAG, "Secure prefs recreation IO failed; using in-memory fallback", e)
+                DebugLog.e("PreferenceManager: Secure prefs fallback active (${e.javaClass.simpleName})")
+                InMemorySharedPreferences()
+            }
+        }
+
+        private fun migrateNonSensitivePrefsIfNeeded(
+            plain: SharedPreferences,
+            secure: SharedPreferences
+        ) {
+            if (plain.getBoolean(PREF_MIGRATED_PLAIN, false)) return
+            val allSecure = try {
+                secure.all
+            } catch (e: GeneralSecurityException) {
+                Log.w(TAG, "Unable to read secure prefs for migration", e)
+                emptyMap()
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Unable to decrypt secure prefs for migration", e)
+                emptyMap()
+            }
+            val plainEditor = plain.edit()
+            val secureEditor = secure.edit()
+            var migrated = 0
+            for ((key, value) in allSecure) {
+                if (key in SECRET_KEYS || value == null) continue
+                if (!plain.contains(key)) {
+                    putMigratedValue(plainEditor, key, value)
+                }
+                secureEditor.remove(key)
+                migrated++
+            }
+            plainEditor.putBoolean(PREF_MIGRATED_PLAIN, true)
+            plainEditor.apply()
+            if (migrated > 0) {
+                secureEditor.apply()
+                DebugLog.i("PreferenceManager: Migrated $migrated non-sensitive settings to plain prefs")
+            }
+        }
+
+        private fun putMigratedValue(editor: SharedPreferences.Editor, key: String, value: Any) {
+            when (value) {
+                is Boolean -> editor.putBoolean(key, value)
+                is Int -> editor.putInt(key, value)
+                is Long -> editor.putLong(key, value)
+                is Float -> editor.putFloat(key, value)
+                is String -> editor.putString(key, value)
+                is Set<*> -> editor.putStringSet(key, value.filterIsInstance<String>().toSet())
+            }
+        }
     }
 
     private val prefs: SharedPreferences
+    private val securePrefs: SharedPreferences
 
     init {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-
-        prefs = EncryptedSharedPreferences.create(
-            context,
-            PREFS_FILE_NAME,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
+        val (plain, secure) = getOrCreatePrefs(context)
+        prefs = plain
+        securePrefs = secure
     }
 
 
     fun getApiKey(): String? {
-        return prefs.getString(KEY_API_KEY, null)
+        return securePrefs.getString(KEY_API_KEY, null)
     }
 
     fun setApiKey(key: String) {
-        prefs.edit().putString(KEY_API_KEY, key).apply()
+        securePrefs.edit().putString(KEY_API_KEY, key).apply()
     }
 
     fun clearApiKey() {
-        prefs.edit().remove(KEY_API_KEY).apply()
+        securePrefs.edit().remove(KEY_API_KEY).apply()
     }
 
     fun hasApiKey(): Boolean {
@@ -224,6 +364,7 @@ class PreferenceManager(context: Context) {
 
     fun clearAll() {
         prefs.edit().clear().apply()
+        securePrefs.edit().clear().apply()
     }
 
 
@@ -339,11 +480,11 @@ class PreferenceManager(context: Context) {
 
 
     fun getAnthropicApiKey(): String? {
-        return prefs.getString(KEY_ANTHROPIC_API_KEY, null)
+        return securePrefs.getString(KEY_ANTHROPIC_API_KEY, null)
     }
 
     fun setAnthropicApiKey(key: String) {
-        prefs.edit().putString(KEY_ANTHROPIC_API_KEY, key).apply()
+        securePrefs.edit().putString(KEY_ANTHROPIC_API_KEY, key).apply()
     }
 
     fun hasAnthropicApiKey(): Boolean {
@@ -361,15 +502,15 @@ class PreferenceManager(context: Context) {
 
 
     fun getCohereApiKey(): String? {
-        return prefs.getString(KEY_COHERE_API_KEY, null)
+        return securePrefs.getString(KEY_COHERE_API_KEY, null)
     }
 
     fun setCohereApiKey(key: String) {
-        prefs.edit().putString(KEY_COHERE_API_KEY, key).apply()
+        securePrefs.edit().putString(KEY_COHERE_API_KEY, key).apply()
     }
 
     fun clearCohereApiKey() {
-        prefs.edit().remove(KEY_COHERE_API_KEY).apply()
+        securePrefs.edit().remove(KEY_COHERE_API_KEY).apply()
     }
 
     fun hasCohereApiKey(): Boolean {
@@ -664,5 +805,74 @@ class PreferenceManager(context: Context) {
         }
         editor.apply()
         totals.getValue(today.toString())
+    }
+}
+
+private class InMemorySharedPreferences : SharedPreferences {
+    private val values = ConcurrentHashMap<String, Any>()
+
+    override fun getAll(): MutableMap<String, *> = HashMap(values)
+    override fun getString(key: String?, defValue: String?): String? =
+        key?.let { values[it] as? String } ?: defValue
+    @Suppress("UNCHECKED_CAST")
+    override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+        key?.let { (values[it] as? Set<String>)?.toMutableSet() } ?: defValues
+    override fun getInt(key: String?, defValue: Int): Int =
+        key?.let { values[it] as? Int } ?: defValue
+    override fun getLong(key: String?, defValue: Long): Long =
+        key?.let { values[it] as? Long } ?: defValue
+    override fun getFloat(key: String?, defValue: Float): Float =
+        key?.let { values[it] as? Float } ?: defValue
+    override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+        key?.let { values[it] as? Boolean } ?: defValue
+    override fun contains(key: String?): Boolean = key != null && values.containsKey(key)
+    override fun edit(): SharedPreferences.Editor = InMemoryEditor(values)
+    override fun registerOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener?
+    ) = Unit
+    override fun unregisterOnSharedPreferenceChangeListener(
+        listener: SharedPreferences.OnSharedPreferenceChangeListener?
+    ) = Unit
+
+    private class InMemoryEditor(
+        private val target: ConcurrentHashMap<String, Any>
+    ) : SharedPreferences.Editor {
+        private val updates = HashMap<String, Any?>()
+        private var clearRequested = false
+
+        override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply {
+            if (key != null) updates[key] = value
+        }
+        override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = apply {
+            if (key != null) updates[key] = values?.toSet()
+        }
+        override fun putInt(key: String?, value: Int): SharedPreferences.Editor = apply {
+            if (key != null) updates[key] = value
+        }
+        override fun putLong(key: String?, value: Long): SharedPreferences.Editor = apply {
+            if (key != null) updates[key] = value
+        }
+        override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = apply {
+            if (key != null) updates[key] = value
+        }
+        override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = apply {
+            if (key != null) updates[key] = value
+        }
+        override fun remove(key: String?): SharedPreferences.Editor = apply {
+            if (key != null) updates[key] = null
+        }
+        override fun clear(): SharedPreferences.Editor = apply {
+            clearRequested = true
+        }
+        override fun commit(): Boolean {
+            apply()
+            return true
+        }
+        override fun apply() {
+            if (clearRequested) target.clear()
+            for ((k, v) in updates) {
+                if (v == null) target.remove(k) else target[k] = v
+            }
+        }
     }
 }

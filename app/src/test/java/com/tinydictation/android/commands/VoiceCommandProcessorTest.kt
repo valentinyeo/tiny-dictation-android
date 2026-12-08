@@ -286,11 +286,21 @@ class VoiceCommandProcessorTest {
 
 
     @Test
-    @DisplayName("command appearing as suffix of longer text is recognized")
-    fun commandAsSuffixIsRecognized() {
+    @DisplayName("command appearing as suffix of longer text is not recognized")
+    fun commandAsSuffixIsNotRecognized() {
         val result = process("okay semicolon")
-        assertThat(result).isEqualTo(VoiceCommandProcessor.CommandResult.Executed)
-        assertThat(fakeIc.committedText).isEqualTo(";")
+        assertThat(result).isInstanceOf(VoiceCommandProcessor.CommandResult.NotACommand::class.java)
+        assertThat(fakeIc.committedText).isEmpty()
+    }
+
+    @Test
+    @DisplayName("normal sentences containing command words are not executed")
+    fun normalSentencesAreNotExecutedAsCommands() {
+        val spaceSentence = process("I need more space")
+        assertThat(spaceSentence).isInstanceOf(VoiceCommandProcessor.CommandResult.NotACommand::class.java)
+        val deleteSentence = process("don't delete that")
+        assertThat(deleteSentence).isInstanceOf(VoiceCommandProcessor.CommandResult.NotACommand::class.java)
+        assertThat(fakeIc.committedText).isEmpty()
     }
 
 

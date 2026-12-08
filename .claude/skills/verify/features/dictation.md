@@ -3,17 +3,25 @@
 ## Sub-features
 
 - Standby listening: the recorder runs, VAD runs locally, nothing reaches the cloud until
-  speech is detected. `app/src/main/java/com/tinydictation/android/transcription/TranscriptionManager.kt`
+  speech is detected. State rules live in
+  `core/src/main/kotlin/com/tinydictation/core/MicStateMachine.kt` and runtime wiring in
+  `app/src/main/java/com/tinydictation/android/transcription/TranscriptionManager.kt`
 - Speech gate: onset, hangover, keepalive and close decisions live in
   `app/src/main/java/com/tinydictation/android/transcription/StreamGate.kt`
 - Level detection: RMS thresholds in
   `app/src/main/java/com/tinydictation/android/vad/VoiceActivityDetector.kt`
-- Capture: 16kHz PCM 16-bit mono from VOICE_RECOGNITION in
-  `app/src/main/java/com/tinydictation/android/audio/AudioRecorder.kt`
+- Capture: 16kHz PCM 16-bit mono from VOICE_RECOGNITION (or DEFAULT when headset mic is
+  selected) in `app/src/main/java/com/tinydictation/android/audio/AudioRecorder.kt`, with
+  synchronized stop/release and `CoroutineExceptionHandler` error reporting
 - Push to talk: hold to record, release to finalize. Colors are blue idle, orange
   buffering, red streaming, grey muted.
 - Mute: a single tap on the MIC stops capture and must stop sending.
-- Silence auto-stop: after the configured window with no audio, dictation stops itself.
+- Silence auto-stop: resets only on speech (`OPEN` / `SEND`) and keeps running in `STANDBY`
+  so dictation stops itself after the configured silence window.
+- Finalization: tail final transcripts arriving within the finalizing window after stop are
+  preserved for both Deepgram and Cohere.
+- Start failure recovery: engine or recorder init failure resets `isListening` to false,
+  abandons audio focus and reports `ERROR` cleanly so the mic never wedges.
 - Engines: two cloud engines, picked in Settings > Transcription. Deepgram streams over a
   WebSocket. Cohere Transcribe 2 buffers the utterance and uploads one WAV when the mic
   stops, so its final line arrives after the stream closes.
