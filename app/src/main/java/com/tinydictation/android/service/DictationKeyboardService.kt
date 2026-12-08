@@ -2120,10 +2120,10 @@ class DictationKeyboardService : InputMethodService(), ClipboardHistoryManager.O
         isAiWordCompletionEnabled = prefs.getAiWordCompletionEnabled()
         isAutoFixEnabled = prefs.getAutoFixEnabled()
 
-        if (autocorrectManager == null) {
-            autocorrectManager = AutocorrectManager(this)
-        }
         val currentLang = prefs.getLanguage()
+        if (autocorrectManager == null) {
+            autocorrectManager = AutocorrectManager(this, currentLang)
+        }
         autocorrectManager?.setLanguage(currentLang)
 
         predictionStrip = qwertyPanel?.findViewById(R.id.predictionStrip)

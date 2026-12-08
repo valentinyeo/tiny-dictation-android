@@ -2,7 +2,6 @@ package com.tinydictation.android.transcription.engines
 
 import android.content.Context
 import android.util.Log
-import com.tinydictation.android.audio.AudioRecorder
 import com.tinydictation.android.transcription.DeepgramClient
 import com.tinydictation.android.transcription.TranscriptionEngine
 import com.tinydictation.android.transcription.TranscriptionError
@@ -21,7 +20,13 @@ class DeepgramEngine(private val apiKey: String) : TranscriptionEngine {
 
     companion object {
         private const val TAG = "TinyDictation"
-        private const val MAX_BUFFER_SAMPLES = 16000 * 5
+        private const val SAMPLE_RATE = 16000
+        private const val MAX_BUFFER_SECONDS = 5
+        private const val MAX_BUFFER_SAMPLES = SAMPLE_RATE * MAX_BUFFER_SECONDS
+        private const val MAX_BUFFER_CHUNKS = 250
+        private const val BYTES_PER_SAMPLE = 2
+        private const val LOW_BYTE_MASK = 0xFF
+        private const val BITS_PER_BYTE = 8
     }
 
     override val engineId = "deepgram"
@@ -35,7 +40,6 @@ class DeepgramEngine(private val apiKey: String) : TranscriptionEngine {
             DebugLog.i("Deepgram streamed today: ${usage.seconds}s (${usage.requests} requests)")
         }
     }
-    private val audioRecorder = AudioRecorder()
     private var scope: CoroutineScope? = null
     private var currentLanguage = "en"
     private var currentModel = PreferenceManager.DEEPGRAM_NOVA_2
@@ -50,7 +54,8 @@ class DeepgramEngine(private val apiKey: String) : TranscriptionEngine {
     private var onErrorCallback: ((TranscriptionError) -> Unit)? = null
     private var isSessionActive = false
 
-    private val preConnectionBuffer = mutableListOf<Short>()
+    private val preConnectionBuffer = ArrayDeque<ShortArray>()
+    private var bufferedSamples = 0
     private var bufferFlushed = false
 
     private var closeJob: Job? = null
@@ -135,19 +140,12 @@ class DeepgramEngine(private val apiKey: String) : TranscriptionEngine {
                 flushPreConnectionBuffer()
             }
 
-            val audioBytes = audioRecorder.shortArrayToByteArray(samples)
-            deepgramClient.sendAudio(audioBytes)
+            deepgramClient.sendAudio(toLittleEndianBytes(samples))
         } else {
             synchronized(preConnectionBuffer) {
-                preConnectionBuffer.addAll(samples.toList())
-
-                if (preConnectionBuffer.size > MAX_BUFFER_SAMPLES) {
-                    val excess = preConnectionBuffer.size - MAX_BUFFER_SAMPLES
-                    repeat(excess) { preConnectionBuffer.removeAt(0) }
-                    Log.d(TAG, "DeepgramEngine: Buffer exceeded max, trimmed $excess samples")
-                }
-
-                if (preConnectionBuffer.size == samples.size) {
+                val wasEmpty = preConnectionBuffer.isEmpty()
+                bufferSamples(samples)
+                if (wasEmpty) {
                     Log.i(TAG, "DeepgramEngine: Buffering audio while waiting for connection...")
                     DebugLog.i("DeepgramEngine: Buffering audio (WebSocket connecting)")
                 }
@@ -155,23 +153,42 @@ class DeepgramEngine(private val apiKey: String) : TranscriptionEngine {
         }
     }
 
-    private fun flushPreConnectionBuffer() {
-        synchronized(preConnectionBuffer) {
-            if (preConnectionBuffer.isEmpty()) {
-                bufferFlushed = true
-                return
-            }
-
-            val bufferedSamples = preConnectionBuffer.toShortArray()
-            preConnectionBuffer.clear()
-            bufferFlushed = true
-
-            Log.i(TAG, "DeepgramEngine: Flushing ${bufferedSamples.size} buffered samples (${bufferedSamples.size / 16}ms)")
-            DebugLog.i("DeepgramEngine: Flushing ${bufferedSamples.size} buffered samples")
-
-            val audioBytes = audioRecorder.shortArrayToByteArray(bufferedSamples)
-            deepgramClient.sendAudio(audioBytes)
+    private fun bufferSamples(samples: ShortArray) {
+        preConnectionBuffer.addLast(samples.copyOf())
+        bufferedSamples += samples.size
+        while (preConnectionBuffer.size > MAX_BUFFER_CHUNKS || bufferedSamples > MAX_BUFFER_SAMPLES) {
+            val dropped = preConnectionBuffer.removeFirst()
+            bufferedSamples -= dropped.size
         }
+    }
+
+    private fun flushPreConnectionBuffer() {
+        val chunks = synchronized(preConnectionBuffer) {
+            val drained = ArrayList<ShortArray>(preConnectionBuffer)
+            preConnectionBuffer.clear()
+            bufferedSamples = 0
+            drained
+        }
+        bufferFlushed = true
+        if (chunks.isEmpty()) return
+
+        val totalSamples = chunks.sumOf { it.size }
+        Log.i(TAG, "DeepgramEngine: Flushing $totalSamples buffered samples (${totalSamples / 16}ms)")
+        DebugLog.i("DeepgramEngine: Flushing $totalSamples buffered samples")
+
+        for (chunk in chunks) {
+            deepgramClient.sendAudio(toLittleEndianBytes(chunk))
+        }
+    }
+
+    private fun toLittleEndianBytes(samples: ShortArray): ByteArray {
+        val bytes = ByteArray(samples.size * BYTES_PER_SAMPLE)
+        for (index in samples.indices) {
+            val sample = samples[index].toInt()
+            bytes[index * 2] = (sample and LOW_BYTE_MASK).toByte()
+            bytes[index * 2 + 1] = ((sample shr BITS_PER_BYTE) and LOW_BYTE_MASK).toByte()
+        }
+        return bytes
     }
 
     @Synchronized
@@ -215,6 +232,7 @@ class DeepgramEngine(private val apiKey: String) : TranscriptionEngine {
 
         synchronized(preConnectionBuffer) {
             preConnectionBuffer.clear()
+            bufferedSamples = 0
         }
         bufferFlushed = false
     }
@@ -270,6 +288,7 @@ class DeepgramEngine(private val apiKey: String) : TranscriptionEngine {
         Log.d(TAG, "DeepgramEngine: Clearing audio buffer")
         synchronized(preConnectionBuffer) {
             preConnectionBuffer.clear()
+            bufferedSamples = 0
         }
         bufferFlushed = false
     }

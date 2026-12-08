@@ -3,10 +3,13 @@ package com.tinydictation.android.history
 import android.content.Context
 import android.content.SharedPreferences
 import com.google.gson.Gson
+import com.google.gson.JsonSyntaxException
 import com.google.gson.reflect.TypeToken
 import com.tinydictation.android.util.DebugLog
+import com.tinydictation.core.HistoryItem
+import com.tinydictation.core.HistoryListStore
 
-class TranscriptionHistoryManager(context: Context) {
+class TranscriptionHistoryManager private constructor(context: Context) {
 
     companion object {
         private const val PREFS_NAME = "transcription_history"
@@ -28,6 +31,14 @@ class TranscriptionHistoryManager(context: Context) {
 
     private val prefs: SharedPreferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val gson = Gson()
+    private val entryType = object : TypeToken<List<TranscriptionEntry>>() {}.type
+    private val lock = Any()
+
+    @Volatile
+    private var cache: List<TranscriptionEntry> = emptyList()
+
+    @Volatile
+    private var loaded = false
 
     fun save(text: String, language: String) {
         if (text.isBlank()) {
@@ -35,79 +46,80 @@ class TranscriptionHistoryManager(context: Context) {
             return
         }
 
-        val entries = getAllMutable()
-
-        val cutoffTime = System.currentTimeMillis() - MAX_AGE_MS
-        val sizeBefore = entries.size
-        entries.removeAll { it.timestamp < cutoffTime }
-        val removed = sizeBefore - entries.size
-        if (removed > 0) {
-            DebugLog.i("TranscriptionHistoryManager: Cleaned up $removed old entries (>2 days)")
-        }
-
-        val newEntry = TranscriptionEntry(
-            id = System.currentTimeMillis(),
-            text = text.trim(),
-            timestamp = System.currentTimeMillis(),
-            language = language
+        val now = System.currentTimeMillis()
+        val updated = HistoryListStore.trimAndUpsert(
+            existing = toItems(snapshot()),
+            item = HistoryItem(id = now, text = text, timestamp = now, language = language),
+            maxEntries = MAX_ENTRIES,
+            expireBefore = now - MAX_AGE_MS
         )
-
-        entries.add(0, newEntry)
-
-        while (entries.size > MAX_ENTRIES) {
-            entries.removeAt(entries.size - 1)
-        }
-
-        saveEntries(entries)
-        DebugLog.i("TranscriptionHistoryManager: Saved entry, total: ${entries.size}")
+        persist(toEntries(updated))
+        DebugLog.i("TranscriptionHistoryManager: Saved entry, total: ${updated.size}")
     }
 
-    fun getAll(): List<TranscriptionEntry> {
-        return getAllMutable().toList()
-    }
+    fun getAll(): List<TranscriptionEntry> = toEntries(HistoryListStore.ordered(toItems(snapshot())))
 
-    fun getById(id: Long): TranscriptionEntry? {
-        return getAll().find { it.id == id }
-    }
+    fun getById(id: Long): TranscriptionEntry? = snapshot().firstOrNull { it.id == id }
 
     fun delete(id: Long): Boolean {
-        val entries = getAllMutable()
-        val removed = entries.removeAll { it.id == id }
-        if (removed) {
-            saveEntries(entries)
-            DebugLog.i("TranscriptionHistoryManager: Deleted entry $id")
-        }
-        return removed
+        val current = snapshot()
+        val remaining = HistoryListStore.removeById(toItems(current), id)
+        if (remaining.size == current.size) return false
+        persist(toEntries(remaining))
+        DebugLog.i("TranscriptionHistoryManager: Deleted entry $id")
+        return true
     }
 
     fun clear() {
-        prefs.edit().remove(KEY_HISTORY).apply()
+        synchronized(lock) {
+            cache = emptyList()
+            loaded = true
+            prefs.edit().remove(KEY_HISTORY).apply()
+        }
         DebugLog.i("TranscriptionHistoryManager: Cleared all history")
     }
 
-    fun getCount(): Int {
-        return getAll().size
+    fun getCount(): Int = snapshot().size
+
+    fun search(query: String): List<TranscriptionEntry> =
+        toEntries(HistoryListStore.search(toItems(snapshot()), query))
+
+    private fun snapshot(): List<TranscriptionEntry> {
+        synchronized(lock) {
+            if (!loaded) {
+                cache = readFromPrefs()
+                loaded = true
+            }
+        }
+        return cache
     }
 
-    fun search(query: String): List<TranscriptionEntry> {
-        if (query.isBlank()) return getAll()
-        val lowerQuery = query.lowercase()
-        return getAll().filter { it.text.lowercase().contains(lowerQuery) }
-    }
-
-    private fun getAllMutable(): MutableList<TranscriptionEntry> {
-        val json = prefs.getString(KEY_HISTORY, null) ?: return mutableListOf()
-        return try {
-            val type = object : TypeToken<MutableList<TranscriptionEntry>>() {}.type
-            gson.fromJson(json, type) ?: mutableListOf()
-        } catch (e: Exception) {
-            DebugLog.e("TranscriptionHistoryManager: Error parsing history: ${e.message}")
-            mutableListOf()
+    private fun persist(entries: List<TranscriptionEntry>) {
+        synchronized(lock) {
+            cache = entries
+            loaded = true
+            prefs.edit().putString(KEY_HISTORY, gson.toJson(entries)).apply()
         }
     }
 
-    private fun saveEntries(entries: List<TranscriptionEntry>) {
-        val json = gson.toJson(entries)
-        prefs.edit().putString(KEY_HISTORY, json).apply()
+    private fun readFromPrefs(): List<TranscriptionEntry> {
+        val json = prefs.getString(KEY_HISTORY, null) ?: return emptyList()
+        return try {
+            gson.fromJson<List<TranscriptionEntry>>(json, entryType) ?: emptyList()
+        } catch (e: JsonSyntaxException) {
+            DebugLog.e("TranscriptionHistoryManager: Error parsing history: ${e.message}")
+            emptyList()
+        } catch (e: IllegalStateException) {
+            DebugLog.e("TranscriptionHistoryManager: Error reading history: ${e.message}")
+            emptyList()
+        }
+    }
+
+    private fun toItems(entries: List<TranscriptionEntry>): List<HistoryItem> = entries.map {
+        HistoryItem(id = it.id, text = it.text, timestamp = it.timestamp, language = it.language)
+    }
+
+    private fun toEntries(items: List<HistoryItem>): List<TranscriptionEntry> = items.map {
+        TranscriptionEntry(id = it.id, text = it.text, timestamp = it.timestamp, language = it.language)
     }
 }

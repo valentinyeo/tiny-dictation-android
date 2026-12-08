@@ -90,13 +90,10 @@ if changelog.is_file():
     if entry:
         notes = re.findall(r"^\s*[-*•]\s+(.+)$", entry[1], re.M)
 if notes is None:
-    for path in sorted((root / "app/src/main/java").rglob("AboutActivity.kt")):
+    for path in sorted((root / "app/src/main/assets").glob("changelog.txt")):
         text = path.read_text(encoding="utf-8")
-        changelog = re.search(r'\b(?:val|var)\s+CHANGELOG\s*=\s*"""(.*?)"""', text, re.S)
-        if not changelog:
-            continue
         entry = re.search(r"^\s*v" + version + r":\s*\n(.*?)(?=^\s*v[^\s:]+:|\Z)",
-                          changelog[1], re.M | re.S)
+                          text, re.M | re.S)
         if entry:
             notes = re.findall(r"^\s*•\s+(.+)$", entry[1], re.M)
             break

@@ -6,7 +6,7 @@ Voice dictation keyboard for Android. Kotlin plus XML layouts and view binding. 
   squash merge, then live proof on the ticket before Done.
 - App id `com.tinydictation.android`. minSdk 26, compile and target SDK 34, JVM 17, Gradle
   8.2, AGP 8.2.0, Kotlin 1.9.21. Release APKs split per ABI: arm64-v8a, armeabi-v7a.
-- Version and changelog: `versionCode`/`versionName` in `app/build.gradle.kts`; changelog in `app/src/main/java/com/tinydictation/android/settings/AboutActivity.kt`.
+- Version and changelog: `versionCode`/`versionName` in `app/build.gradle.kts`; changelog in `app/src/main/assets/changelog.txt`.
 - No code comments anywhere. `tools/strip-comments.mjs --check` fails CI on one.
 
 ## Never build on this host

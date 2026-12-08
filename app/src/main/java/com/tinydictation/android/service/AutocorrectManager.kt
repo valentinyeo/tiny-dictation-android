@@ -2,34 +2,55 @@ package com.tinydictation.android.service
 
 import android.content.Context
 import com.tinydictation.android.util.DebugLog
+import com.tinydictation.core.SpellcheckIndex
+import com.tinydictation.core.weightedLevenshtein
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
+import java.util.concurrent.ConcurrentHashMap
 
-class AutocorrectManager(private val context: Context) {
+class AutocorrectManager(
+    private val context: Context,
+    initialLanguage: String = "en"
+) {
 
-    private var dictionary = HashSet<String>(65536)
-    private var wordFrequency = HashMap<String, Int>(65536)
-    private var sortedWords: List<String> = emptyList()
-    private var wordsByFirstLetter = HashMap<Char, MutableList<String>>()
+    companion object {
+        private const val GERMAN = "de"
+        private const val ENGLISH_DICTIONARY = "dictionary.txt"
+        private const val GERMAN_DICTIONARY = "dictionary_de.txt"
+        private const val MIN_TYPED_LENGTH = 2
+        private const val MAX_SUGGESTIONS = 3
+        private const val MAX_COMPLETIONS = 5
+        private const val MAX_CORRECTION_DISTANCE = 2.0f
+
+        private val indexCache = ConcurrentHashMap<String, SpellcheckIndex>()
+    }
+
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val currentWord = StringBuilder()
 
-    private var currentLanguage: String = "en"
+    @Volatile
+    private var loadingJob: Job? = null
 
-    private val dictionaryCache = HashMap<String, DictionaryData>()
+    @Volatile
+    private var spellcheckIndex: SpellcheckIndex? = null
 
-    private data class DictionaryData(
-        val dictionary: HashSet<String>,
-        val wordFrequency: HashMap<String, Int>,
-        val sortedWords: List<String>,
-        val wordsByFirstLetter: HashMap<Char, MutableList<String>>
-    )
+    @Volatile
+    private var currentLanguage: String = initialLanguage
+
+    @Volatile
+    private var cachedSuggestions: List<String> = emptyList()
 
     var lastAutocorrect: AutocorrectRecord? = null
         private set
 
     var onSuggestionsUpdated: ((typed: String, suggestions: List<String>) -> Unit)? = null
-
-    private var cachedSuggestions: List<String> = emptyList()
 
     data class AutocorrectRecord(
         val original: String,
@@ -37,95 +58,59 @@ class AutocorrectManager(private val context: Context) {
     )
 
     init {
-        loadDictionary("en")
+        loadLanguage(initialLanguage)
     }
 
     fun setLanguage(language: String) {
         if (language == currentLanguage) return
         DebugLog.d("AutocorrectManager: Switching language from $currentLanguage to $language")
-        currentLanguage = language
-        loadDictionary(language)
+        loadLanguage(language)
         onWordBoundary()
     }
 
     fun getLanguage(): String = currentLanguage
 
-    private fun getDictionaryFilename(language: String): String {
-        return when (language) {
-            "de" -> "dictionary_de.txt"
-            else -> "dictionary.txt"
-        }
-    }
-
-    private fun loadDictionary(language: String) {
-        val cached = dictionaryCache[language]
+    private fun loadLanguage(language: String) {
+        currentLanguage = language
+        val cached = indexCache[language]
         if (cached != null) {
-            dictionary = cached.dictionary
-            wordFrequency = cached.wordFrequency
-            sortedWords = cached.sortedWords
-            wordsByFirstLetter = cached.wordsByFirstLetter
-            currentLanguage = language
-            DebugLog.d("AutocorrectManager: Loaded $language dictionary from cache (${dictionary.size} words)")
+            loadingJob?.cancel()
+            loadingJob = null
+            spellcheckIndex = cached
+            DebugLog.d("AutocorrectManager: Loaded $language dictionary from cache (${cached.size} words)")
             return
         }
 
-        val filename = getDictionaryFilename(language)
-        try {
-            val newDictionary = HashSet<String>(65536)
-            val newWordFrequency = HashMap<String, Int>(65536)
-            val newWordsByFirstLetter = HashMap<Char, MutableList<String>>()
-            val words = mutableListOf<String>()
+        spellcheckIndex = null
+        loadingJob?.cancel()
+        loadingJob = scope.launch { loadFromAssets(language) }
+    }
 
-            context.assets.open(filename).use { stream ->
-                BufferedReader(InputStreamReader(stream)).use { reader ->
-                    reader.forEachLine { line ->
-                        val trimmed = line.trim()
-                        if (trimmed.isEmpty()) return@forEachLine
-
-                        val parts = trimmed.split('\t')
-                        val word = parts[0].lowercase()
-                        val rank = parts.getOrNull(1)?.toIntOrNull() ?: 99999
-
-                        if (word.isNotEmpty()) {
-                            newDictionary.add(word)
-                            newWordFrequency[word] = rank
-                            words.add(word)
-
-                            newWordsByFirstLetter.getOrPut(word[0]) { mutableListOf() }.add(word)
-                        }
-                    }
-                }
-            }
-
-            val newSortedWords = words.sorted()
-
-            dictionaryCache[language] = DictionaryData(
-                dictionary = newDictionary,
-                wordFrequency = newWordFrequency,
-                sortedWords = newSortedWords,
-                wordsByFirstLetter = newWordsByFirstLetter
-            )
-
-            dictionary = newDictionary
-            wordFrequency = newWordFrequency
-            sortedWords = newSortedWords
-            wordsByFirstLetter = newWordsByFirstLetter
-            currentLanguage = language
-
-            val rankedCount = newWordFrequency.count { it.value < 99999 }
-            DebugLog.d("AutocorrectManager: Loaded ${dictionary.size} words for '$language' ($rankedCount with frequency data)")
-        } catch (e: Exception) {
+    private suspend fun loadFromAssets(language: String) {
+        val loaded = try {
+            readIndex(language).also { indexCache[language] = it }
+        } catch (e: IOException) {
             DebugLog.e("AutocorrectManager: Failed to load dictionary for '$language': ${e.message}")
-            if (language != "en" && dictionary.isEmpty()) {
-                DebugLog.d("AutocorrectManager: Falling back to English dictionary")
-                loadDictionary("en")
+            null
+        }
+        if (loaded == null || currentLanguage != language) return
+        spellcheckIndex = loaded
+        DebugLog.d("AutocorrectManager: Loaded ${loaded.size} words for '$language'")
+        withContext(Dispatchers.Main) {
+            if (currentWord.isNotEmpty()) updateSuggestions()
+        }
+    }
+
+    private fun readIndex(language: String): SpellcheckIndex {
+        val filename = if (language == GERMAN) GERMAN_DICTIONARY else ENGLISH_DICTIONARY
+        context.assets.open(filename).use { stream ->
+            BufferedReader(InputStreamReader(stream)).use { reader ->
+                return SpellcheckIndex.parse(reader.lineSequence())
             }
         }
     }
 
-    private fun getFrequency(word: String): Int = wordFrequency[word.lowercase()] ?: 99999
-
-    fun isKnownWord(word: String): Boolean = dictionary.contains(word.lowercase())
+    fun isKnownWord(word: String): Boolean = spellcheckIndex?.isKnownWord(word) ?: false
 
     fun onLetterTyped(char: Char) {
         currentWord.append(char)
@@ -145,8 +130,7 @@ class AutocorrectManager(private val context: Context) {
             if (currentWord.isNotEmpty()) {
                 updateSuggestions()
             } else {
-                cachedSuggestions = emptyList()
-                onSuggestionsUpdated?.invoke("", emptyList())
+                publishSuggestions("", emptyList())
             }
         }
         return false
@@ -155,73 +139,31 @@ class AutocorrectManager(private val context: Context) {
     fun onSpace(): String? {
         val typed = currentWord.toString()
         currentWord.clear()
-        cachedSuggestions = emptyList()
-        onSuggestionsUpdated?.invoke("", emptyList())
+        publishSuggestions("", emptyList())
 
-        if (typed.isEmpty() || typed.length < 2) return null
-        if (isKnownWord(typed)) return null
-
-        val split = tryWordSplit(typed)
-        if (split != null) {
-            lastAutocorrect = AutocorrectRecord(original = typed, replacement = split)
-            DebugLog.d("AutocorrectManager: Split", "'$typed' → '$split'")
-            return split
+        val correction = correct(typed)
+        if (correction != null) {
+            lastAutocorrect = AutocorrectRecord(original = typed, replacement = correction)
         }
-
-        val corrections = getSpellCorrections(typed, 1)
-        if (corrections.isEmpty()) return null
-
-        val best = corrections.first()
-        val dist = levenshteinDistance(typed, best)
-        if (dist > 2 || dist >= typed.length) return null
-
-        lastAutocorrect = AutocorrectRecord(original = typed, replacement = best)
-        DebugLog.d("AutocorrectManager: Corrected", "'$typed' → '$best'")
-        return best
+        return correction
     }
 
-    private fun tryWordSplit(word: String): String? {
-        val lower = word.lowercase()
-        if (lower.length < 3) return null
+    fun tryCorrectWord(typed: String): String? = correct(typed)
 
-        var bestSplit: String? = null
-        var bestScore = Int.MAX_VALUE
+    private fun correct(typed: String): String? {
+        if (typed.length < MIN_TYPED_LENGTH) return null
+        val index = spellcheckIndex ?: return null
+        if (index.isKnownWord(typed)) return null
 
-        for (i in 1..lower.length - 2) {
-            val left = lower.substring(0, i)
-            val right = lower.substring(i)
-
-            if (isKnownWord(left) && isKnownWord(right)) {
-                val score = getFrequency(left) + getFrequency(right)
-                if (score < bestScore) {
-                    bestScore = score
-                    bestSplit = "$left $right"
-                }
-            }
-        }
-
-        if (bestSplit != null && bestScore < 50000) {
-            return bestSplit
-        }
-        return null
-    }
-
-    fun tryCorrectWord(typed: String): String? {
-        if (typed.isEmpty() || typed.length < 2) return null
-        if (isKnownWord(typed)) return null
-
-        val split = tryWordSplit(typed)
+        val split = index.tryWordSplit(typed)
         if (split != null) {
             DebugLog.d("AutocorrectManager: Split", "'$typed' → '$split'")
             return split
         }
 
-        val corrections = getSpellCorrections(typed, 1)
-        if (corrections.isEmpty()) return null
-
-        val best = corrections.first()
-        val dist = levenshteinDistance(typed, best)
-        if (dist > 2 || dist >= typed.length) return null
+        val best = index.spellCorrections(typed, 1).firstOrNull() ?: return null
+        val distance = weightedLevenshtein(typed.lowercase(), best)
+        if (distance > MAX_CORRECTION_DISTANCE || distance >= typed.length) return null
 
         DebugLog.d("AutocorrectManager: Corrected", "'$typed' → '$best'")
         return best
@@ -233,15 +175,13 @@ class AutocorrectManager(private val context: Context) {
 
     fun onWordBoundary() {
         currentWord.clear()
-        cachedSuggestions = emptyList()
-        onSuggestionsUpdated?.invoke("", emptyList())
+        publishSuggestions("", emptyList())
     }
 
     fun onPredictionTapped(suggestion: String): String {
         val typed = currentWord.toString()
         currentWord.clear()
-        cachedSuggestions = emptyList()
-        onSuggestionsUpdated?.invoke("", emptyList())
+        publishSuggestions("", emptyList())
         if (typed.isNotEmpty() && !suggestion.equals(typed, ignoreCase = true)) {
             lastAutocorrect = AutocorrectRecord(original = typed, replacement = suggestion)
         }
@@ -256,171 +196,48 @@ class AutocorrectManager(private val context: Context) {
 
     fun getCachedSuggestions(): List<String> = cachedSuggestions
 
+    private fun publishSuggestions(typed: String, suggestions: List<String>) {
+        cachedSuggestions = suggestions
+        onSuggestionsUpdated?.invoke(typed, suggestions)
+    }
+
     private fun updateSuggestions() {
         val typed = currentWord.toString()
-        if (typed.length < 2) {
-            cachedSuggestions = emptyList()
-            onSuggestionsUpdated?.invoke(typed, emptyList())
+        if (typed.length < MIN_TYPED_LENGTH) {
+            publishSuggestions(typed, emptyList())
+            return
+        }
+
+        val index = spellcheckIndex
+        if (index == null) {
+            publishSuggestions(typed, emptyList())
             return
         }
 
         val candidates = mutableListOf<String>()
-
-        if (isKnownWord(typed)) {
+        if (index.isKnownWord(typed)) {
             candidates.add(typed.lowercase())
         }
 
-        val completions = getPrefixCompletions(typed, 5)
+        val completions = index.prefixCompletions(typed, MAX_COMPLETIONS)
             .filter { it != typed.lowercase() }
         candidates.addAll(completions)
 
-        val wordSplit = if (!isKnownWord(typed) && completions.isEmpty()) {
-            tryWordSplit(typed.lowercase())
-        } else null
-
-        if (wordSplit != null) {
-            candidates.add(0, wordSplit)
+        if (!index.isKnownWord(typed) && completions.isEmpty()) {
+            index.tryWordSplit(typed)?.let { candidates.add(0, it) }
         }
 
-        if (candidates.size < 3) {
-            val corrections = getSpellCorrections(typed, 3 - candidates.size)
-                .filter { it !in candidates }
-            candidates.addAll(corrections)
+        if (candidates.size < MAX_SUGGESTIONS) {
+            val missing = MAX_SUGGESTIONS - candidates.size
+            candidates.addAll(index.spellCorrections(typed, missing).filter { it !in candidates })
         }
 
-        cachedSuggestions = if (wordSplit != null && candidates.firstOrNull() == wordSplit) {
-            listOf(wordSplit) + candidates.drop(1).sortedBy { getFrequency(it) }.take(2)
+        val split = candidates.firstOrNull()?.takeIf { it.contains(' ') }
+        val ranked = if (split != null) {
+            listOf(split) + candidates.drop(1).sortedBy(index::frequency).take(MAX_SUGGESTIONS - 1)
         } else {
-            candidates.sortedBy { getFrequency(it) }.take(3)
+            candidates.sortedBy(index::frequency).take(MAX_SUGGESTIONS)
         }
-        onSuggestionsUpdated?.invoke(typed, cachedSuggestions)
-    }
-
-    private fun getPrefixCompletions(prefix: String, limit: Int): List<String> {
-        val lower = prefix.lowercase()
-
-        var lo = 0
-        var hi = sortedWords.size
-        while (lo < hi) {
-            val mid = (lo + hi) / 2
-            if (sortedWords[mid] < lower) lo = mid + 1 else hi = mid
-        }
-
-        val matches = mutableListOf<String>()
-        var i = lo
-        while (i < sortedWords.size && sortedWords[i].startsWith(lower)) {
-            matches.add(sortedWords[i])
-            i++
-        }
-
-        return matches
-            .sortedBy { getFrequency(it) }
-            .take(limit)
-    }
-
-    private fun getSpellCorrections(word: String, limit: Int): List<String> {
-        val lower = word.lowercase()
-        if (lower.length < 2) return emptyList()
-
-        val minLen = (lower.length - 2).coerceAtLeast(1)
-        val maxLen = lower.length + 2
-
-        val firstLetterCandidates = mutableSetOf(lower[0])
-        QWERTY_NEIGHBORS[lower[0]]?.let { firstLetterCandidates.addAll(it) }
-
-        val candidates = firstLetterCandidates
-            .flatMap { wordsByFirstLetter[it] ?: emptyList() }
-
-        return candidates
-            .asSequence()
-            .filter { it.length in minLen..maxLen }
-            .map { Triple(it, weightedLevenshtein(lower, it), getFrequency(it)) }
-            .filter { it.second <= 2.0f && it.second > 0f }
-            .sortedWith(compareBy({ it.second }, { it.third }))
-            .take(limit)
-            .map { it.first }
-            .toList()
-    }
-
-    private fun weightedLevenshtein(s1: String, s2: String): Float {
-        val m = s1.length
-        val n = s2.length
-        val dp = Array(m + 1) { FloatArray(n + 1) }
-
-        for (i in 0..m) dp[i][0] = i.toFloat()
-        for (j in 0..n) dp[0][j] = j.toFloat()
-
-        for (i in 1..m) {
-            for (j in 1..n) {
-                val subCost = if (s1[i - 1] == s2[j - 1]) 0f
-                else if (areAdjacentKeys(s1[i - 1], s2[j - 1])) 0.5f
-                else 1f
-
-                dp[i][j] = minOf(
-                    dp[i - 1][j] + 1f,
-                    dp[i][j - 1] + 1f,
-                    dp[i - 1][j - 1] + subCost
-                )
-            }
-        }
-        return dp[m][n]
-    }
-
-    private fun levenshteinDistance(s1: String, s2: String): Int {
-        val m = s1.length
-        val n = s2.length
-        val dp = Array(m + 1) { IntArray(n + 1) }
-        for (i in 0..m) dp[i][0] = i
-        for (j in 0..n) dp[0][j] = j
-        for (i in 1..m) {
-            for (j in 1..n) {
-                dp[i][j] = minOf(
-                    dp[i - 1][j] + 1,
-                    dp[i][j - 1] + 1,
-                    dp[i - 1][j - 1] + if (s1[i - 1] == s2[j - 1]) 0 else 1
-                )
-            }
-        }
-        return dp[m][n]
-    }
-
-    private fun areAdjacentKeys(a: Char, b: Char): Boolean {
-        val neighbors = QWERTY_NEIGHBORS[a] ?: return false
-        return b in neighbors
-    }
-
-    companion object {
-        private val QWERTY_NEIGHBORS = mapOf(
-            'q' to setOf('w', 'a'),
-            'w' to setOf('q', 'e', 'a', 's'),
-            'e' to setOf('w', 'r', 's', 'd'),
-            'r' to setOf('e', 't', 'd', 'f'),
-            't' to setOf('r', 'y', 'f', 'g'),
-            'y' to setOf('t', 'u', 'g', 'h'),
-            'u' to setOf('y', 'i', 'h', 'j'),
-            'i' to setOf('u', 'o', 'j', 'k'),
-            'o' to setOf('i', 'p', 'k', 'l'),
-            'p' to setOf('o', 'l'),
-            'a' to setOf('q', 'w', 's', 'z'),
-            's' to setOf('a', 'w', 'e', 'd', 'z', 'x'),
-            'd' to setOf('s', 'e', 'r', 'f', 'x', 'c'),
-            'f' to setOf('d', 'r', 't', 'g', 'c', 'v'),
-            'g' to setOf('f', 't', 'y', 'h', 'v', 'b'),
-            'h' to setOf('g', 'y', 'u', 'j', 'b', 'n'),
-            'j' to setOf('h', 'u', 'i', 'k', 'n', 'm'),
-            'k' to setOf('j', 'i', 'o', 'l', 'm'),
-            'l' to setOf('k', 'o', 'p'),
-            'z' to setOf('a', 's', 'x'),
-            'x' to setOf('z', 's', 'd', 'c'),
-            'c' to setOf('x', 'd', 'f', 'v'),
-            'v' to setOf('c', 'f', 'g', 'b'),
-            'b' to setOf('v', 'g', 'h', 'n'),
-            'n' to setOf('b', 'h', 'j', 'm'),
-            'm' to setOf('n', 'j', 'k'),
-            'ä' to setOf('a', 's', 'q', 'w'),
-            'ö' to setOf('o', 'i', 'p', 'k', 'l'),
-            'ü' to setOf('u', 'y', 'i', 'h', 'j'),
-            'ß' to setOf('s', 'a', 'd')
-        )
+        publishSuggestions(typed, ranked)
     }
 }

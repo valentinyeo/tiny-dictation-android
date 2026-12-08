@@ -12,8 +12,8 @@ android {
         applicationId = "com.tinydictation.android"
         minSdk = 26
         targetSdk = 34
-        versionCode = 382
-        versionName = "1.47.0"
+        versionCode = 383
+        versionName = "1.48.0"
         buildConfigField(
             "String",
             "UPDATE_MANIFEST_URL",
@@ -131,10 +131,7 @@ tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
         "**/transcription/**",
         "**/audio/**",
         "**/settings/**",
-        "**/history/**",
-        "**/ai/**",
         "**/commands/**",
-        "**/snippet/**",
         "**/util/**",
         "**/vad/**",
         "**/update/**",

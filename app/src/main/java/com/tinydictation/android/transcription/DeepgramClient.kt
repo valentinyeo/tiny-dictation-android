@@ -21,7 +21,18 @@ class DeepgramClient(private val onStreamClosed: (Long) -> Unit = {}) {
         private const val TAG = "TinyDictation"
         private const val BASE_URL = "wss://api.deepgram.com/v1/listen"
         private const val BASE_PARAMS = "encoding=linear16&sample_rate=16000&channels=1"
+        private const val CONNECT_TIMEOUT_SECONDS = 10L
+        private const val READ_TIMEOUT_SECONDS = 30L
+        private const val WRITE_TIMEOUT_SECONDS = 10L
         const val KEEP_ALIVE_MESSAGE = "{\"type\":\"KeepAlive\"}"
+
+        private val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .writeTimeout(WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .build()
+        }
 
         fun buildParams(
             language: String = "en",
@@ -82,7 +93,6 @@ class DeepgramClient(private val onStreamClosed: (Long) -> Unit = {}) {
     }
 
     private var webSocket: WebSocket? = null
-    private var okHttpClient: OkHttpClient? = null
     private var connection: Connection? = null
     private var connected = false
 
@@ -111,12 +121,6 @@ class DeepgramClient(private val onStreamClosed: (Long) -> Unit = {}) {
         val session = Connection(onError)
         connection = session
         try {
-            val client = OkHttpClient.Builder()
-                .connectTimeout(10, TimeUnit.SECONDS)
-                .readTimeout(30, TimeUnit.SECONDS)
-                .writeTimeout(10, TimeUnit.SECONDS)
-                .build()
-            okHttpClient = client
             val params = buildParams(
                 language, model, terminalMode, smartFormat, punctuate,
                 keywords, replacements, numerals, dictation
@@ -125,11 +129,14 @@ class DeepgramClient(private val onStreamClosed: (Long) -> Unit = {}) {
                 .url("$BASE_URL?$params")
                 .header("Authorization", "Token $apiKey")
                 .build()
-            webSocket = client.newWebSocket(
+            webSocket = sharedClient.newWebSocket(
                 request, createWebSocketListener(session, onInterim, onFinal, onError)
             )
             DebugLog.i("DeepgramClient: Connecting to Deepgram WebSocket")
-        } catch (e: Exception) {
+        } catch (e: IllegalArgumentException) {
+            forceCleanup()
+            onError(TranscriptionError("Failed to connect: ${e.message}"))
+        } catch (e: IllegalStateException) {
             forceCleanup()
             onError(TranscriptionError("Failed to connect: ${e.message}"))
         }
@@ -291,9 +298,6 @@ class DeepgramClient(private val onStreamClosed: (Long) -> Unit = {}) {
         } catch (e: IllegalStateException) {
             Log.d(TAG, "DeepgramClient: Error closing WebSocket: ${e.message}")
         }
-        okHttpClient?.dispatcher?.executorService?.shutdown()
-        okHttpClient?.connectionPool?.evictAll()
-        okHttpClient = null
     }
 
     @Synchronized

@@ -5,108 +5,96 @@ import com.tinydictation.android.util.DebugLog
 import com.tinydictation.android.util.PreferenceManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
-import java.util.concurrent.TimeUnit
+import java.io.IOException
 
 class TextImprover(private val context: Context) {
 
     companion object {
         private const val TAG = "TextImprover"
+        private const val MODEL = "claude-haiku-4-5-20251001"
+        private const val MAX_TOKENS = 2048
+        private const val PROMPT_PREFIX = "Fix only grammar, spelling, and punctuation in this text:\n\n"
+        private const val MISSING_KEY_MESSAGE =
+            "Anthropic API key required. Set it in Settings → API Keys."
+
+        private val SYSTEM_PROMPT_LINES = listOf(
+            "You are a grammar and spelling correction assistant.",
+            "Fix ONLY grammar, spelling, and punctuation errors.",
+            "",
+            "Rules:",
+            "1. Fix typos, misspellings, and grammatical errors",
+            "2. Fix punctuation (missing periods, commas, capitalization)",
+            "3. Do NOT rephrase, restructure, or change word choices",
+            "4. Do NOT shorten or lengthen the text",
+            "5. Do NOT add bullet points, formatting, or structure changes",
+            "6. Do NOT change the tone, style, or voice",
+            "7. NEVER modify technical terms, shell commands, CLI flags, programming jargon,",
+            "   brand names, or proper nouns",
+            "8. NEVER modify URLs, links, or web addresses",
+            "9. Keep the same language as the input (if German, respond in German, etc.)",
+            "10. Your output must be nearly identical to the input, only fix clear errors",
+            "11. If the text has no errors, return it unchanged",
+            "12. Return ONLY the corrected text, no explanations or comments"
+        )
+
+        private val SYSTEM_PROMPT = SYSTEM_PROMPT_LINES.joinToString("\n")
     }
 
     private val prefs = PreferenceManager(context)
 
-    private val httpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .build()
+    suspend fun improve(text: String): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = prefs.getAnthropicApiKey()
+        when {
+            text.isBlank() -> Result.failure(IllegalArgumentException("No text to improve"))
+            apiKey.isNullOrBlank() -> Result.failure(IllegalStateException(MISSING_KEY_MESSAGE))
+            else -> runImprovement(apiKey, text)
+        }
     }
 
-    suspend fun improve(text: String): Result<String> = withContext(Dispatchers.IO) {
-        if (text.isBlank()) {
-            return@withContext Result.failure(IllegalArgumentException("No text to improve"))
-        }
-
+    private suspend fun runImprovement(apiKey: String, text: String): Result<String> {
         val startTime = System.currentTimeMillis()
         DebugLog.i("$TAG: Improving text (${text.length} chars)")
-
-        try {
-            if (!prefs.hasAnthropicApiKey()) {
-                return@withContext Result.failure(
-                    IllegalStateException("Anthropic API key required. Set it in Settings → API Keys.")
-                )
-            }
-            val improvedText = callAnthropicApi(prefs.getAnthropicApiKey()!!, text)
-
+        return try {
+            val improvedText = callAnthropicApi(apiKey, text)
             val elapsedMs = System.currentTimeMillis() - startTime
             DebugLog.i("$TAG: Text improved in ${elapsedMs}ms (${text.length} -> ${improvedText.length} chars)")
             Result.success(improvedText)
-        } catch (e: Exception) {
-            val elapsedMs = System.currentTimeMillis() - startTime
-            DebugLog.e("$TAG: Failed after ${elapsedMs}ms -", "${e.message}")
-            Result.failure(e)
+        } catch (e: IOException) {
+            failure("improve", startTime, e)
+        } catch (e: JSONException) {
+            failure("improve", startTime, e)
+        } catch (e: IllegalArgumentException) {
+            failure("improve", startTime, e)
         }
     }
 
-    private fun callAnthropicApi(apiKey: String, text: String): String {
-        val systemPrompt = """You are a grammar and spelling correction assistant. Fix ONLY grammar, spelling, and punctuation errors.
-
-Rules:
-1. Fix typos, misspellings, and grammatical errors
-2. Fix punctuation (missing periods, commas, capitalization)
-3. Do NOT rephrase, restructure, or change word choices
-4. Do NOT shorten or lengthen the text
-5. Do NOT add bullet points, formatting, or structure changes
-6. Do NOT change the tone, style, or voice
-7. NEVER modify technical terms, shell commands, CLI flags, programming jargon, brand names, or proper nouns
-8. NEVER modify URLs, links, or web addresses
-9. Keep the same language as the input (if German, respond in German, etc.)
-10. Your output must be nearly identical to the input — only fix clear errors
-11. If the text has no errors, return it unchanged
-12. Return ONLY the corrected text, no explanations or comments"""
-
+    private suspend fun callAnthropicApi(apiKey: String, text: String): String {
         val jsonBody = JSONObject().apply {
-            put("model", "claude-haiku-4-5-20251001")
-            put("max_tokens", 2048)
-            put("system", systemPrompt)
+            put("model", MODEL)
+            put("max_tokens", MAX_TOKENS)
+            put("system", SYSTEM_PROMPT)
             put("messages", JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "user")
-                    put("content", "Fix only grammar, spelling, and punctuation in this text:\n\n$text")
+                    put("content", PROMPT_PREFIX + text)
                 })
             })
         }
 
-        val request = Request.Builder()
-            .url("https://api.anthropic.com/v1/messages")
-            .addHeader("x-api-key", apiKey)
-            .addHeader("anthropic-version", "2023-06-01")
-            .addHeader("Content-Type", "application/json")
-            .post(jsonBody.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
-        val response = httpClient.newCall(request).execute()
-
-        if (!response.isSuccessful) {
-            val errorBody = response.body?.string() ?: "Unknown error"
-            throw Exception("Anthropic API error ${response.code}: $errorBody")
-        }
-
-        val responseBody = response.body?.string() ?: throw Exception("Empty response from Anthropic API")
-        val json = JSONObject(responseBody)
-
-        return json
+        val responseBody = AnthropicHttpClient.post(apiKey, jsonBody.toString())
+        return JSONObject(responseBody)
             .getJSONArray("content")
             .getJSONObject(0)
             .getString("text")
             .trim()
     }
 
+    private fun failure(operation: String, startTime: Long, error: Exception): Result<String> {
+        val elapsedMs = System.currentTimeMillis() - startTime
+        DebugLog.e("$TAG: $operation failed after ${elapsedMs}ms -", "${error.message}")
+        return Result.failure(error)
+    }
 }

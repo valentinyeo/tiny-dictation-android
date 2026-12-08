@@ -2,6 +2,14 @@
 
 All notable changes to Tiny Dictation will be documented in this file.
 
+## [1.48.0]
+
+- Keyboard opens faster: the dictionary loads in the background and only in the active language
+- Typing is smoother: corrections and suggestions reuse one precomputed index instead of rebuilding lookups per candidate
+- History and clipboard tabs read from memory instead of re-parsing saved JSON on every open
+- Improve and next-word suggestions share one HTTP client and cancel in-flight requests when released
+- The About screen loads its changelog from `app/src/main/assets/changelog.txt`
+
 ## [1.43.0]
 
 - The app can now update itself
